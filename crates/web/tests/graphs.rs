@@ -150,7 +150,7 @@ async fn residents_see_one_line_per_person_and_pm25_on_its_own_axis() {
     assert_eq!(scales["pm25"]["position"], "right");
     assert_eq!(
         scales["x"]["min"],
-        t("2025-12-31T23:00:00Z").timestamp_millis()
+        t("2026-01-09T23:00:00Z").timestamp_millis()
     );
     assert_eq!(intensity["time"]["zone"], "Europe/Rome");
     assert_eq!(intensity["time"]["locale"], "en-GB");
@@ -176,7 +176,7 @@ async fn guests_see_graphs_of_their_own_reports_only() {
         .map(|n| n.as_u64().unwrap())
         .collect();
     assert_eq!(events.iter().sum::<u64>(), 1, "only the guest's own event");
-    assert_eq!(events[11], 1, "on 12 January");
+    assert_eq!(events[0], 1, "on 12 January");
     assert!(
         html.contains(&heat_row("Living room", &[(8, 5)])),
         "only the guest's own report, at 08:30 in Rome: {html}"
@@ -190,11 +190,11 @@ async fn a_month_counts_events_per_day() {
     assert!(html.contains("<h2>Events per day</h2>"), "{html}");
     let events = &charts(&html)[1];
     let labels = events["data"]["labels"].as_array().unwrap();
-    assert_eq!(labels.len(), 31);
-    assert_eq!(labels[0], "01/01");
+    assert_eq!(labels.len(), 11, "10 to 20 January");
+    assert_eq!(labels[0], "10/01");
     let counts = &events["data"]["datasets"][0]["data"];
-    assert_eq!(counts[9], 1, "10 January: one event, two people");
-    assert_eq!(counts[11], 1, "12 January");
+    assert_eq!(counts[0], 1, "10 January: one event, two people");
+    assert_eq!(counts[2], 1, "12 January");
     assert_eq!(
         counts
             .as_array()
@@ -209,17 +209,19 @@ async fn a_month_counts_events_per_day() {
 #[tokio::test]
 async fn this_year_counts_events_per_week() {
     let (app, resident, _) = household().await;
+    // A measurement from the autumn, so that the year so far is longer than two months.
+    app.at("2026-03-20T12:00:00Z");
     let html = text(app.send(get_with("/graphs?range=year", &resident)).await).await;
     assert!(html.contains(r#"value="year" checked"#), "{html}");
     assert!(html.contains("<h2>Events per week</h2>"), "{html}");
     let events = &charts(&html)[1];
     let labels = events["data"]["labels"].as_array().unwrap();
-    assert_eq!(labels.len(), 53);
-    assert_eq!(labels[0], "29/12");
-    assert_eq!(labels[1], "05/01");
+    assert_eq!(labels.len(), 11, "the weeks from 10 January to 20 March");
+    assert_eq!(labels[0], "05/01");
+    assert_eq!(labels[1], "12/01");
     let counts = &events["data"]["datasets"][0]["data"];
-    assert_eq!(counts[1], 1, "the week of 10 January");
-    assert_eq!(counts[2], 1, "the week of 12 January");
+    assert_eq!(counts[0], 1, "the week of 10 January");
+    assert_eq!(counts[1], 1, "the week of 12 January");
 }
 
 #[tokio::test]
@@ -345,9 +347,9 @@ async fn symptoms_and_areas_are_compared() {
     );
     let areas = &charts[3];
     assert_eq!(labels(areas), ["Inside", "Common areas"]);
-    assert_eq!(areas["data"]["datasets"][0]["data"][9], 7);
-    assert_eq!(areas["data"]["datasets"][1]["data"][9], 2);
-    assert_eq!(areas["data"]["datasets"][0]["data"][10], Value::Null);
+    assert_eq!(areas["data"]["datasets"][0]["data"][0], 7);
+    assert_eq!(areas["data"]["datasets"][1]["data"][0], 2);
+    assert_eq!(areas["data"]["datasets"][0]["data"][1], Value::Null);
     assert_eq!(areas["options"]["scales"]["y"]["max"], 10);
 }
 
@@ -573,4 +575,170 @@ async fn a_repeated_filter_takes_the_first_value() {
     let page = Page::parse(&text(response).await);
     assert!(page.exists("input[name=range][value='7d'][checked]"));
     assert_eq!(page.attr("input[name=min]", "value").as_deref(), Some("4"));
+}
+
+fn event_labels(html: &str) -> Vec<String> {
+    charts(html)[1]["data"]["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|label| label.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_period_starts_at_the_first_measurement() {
+    let (app, resident, _) = household().await;
+    let html = text(app.send(get_with("/graphs", &resident)).await).await;
+    let labels = event_labels(&html);
+    assert_eq!(labels.len(), 11, "10 to 20 January");
+    assert_eq!(
+        (labels[0].as_str(), labels[10].as_str()),
+        ("10/01", "20/01")
+    );
+    assert_eq!(
+        charts(&html)[0]["options"]["scales"]["x"]["min"],
+        t("2026-01-09T23:00:00Z").timestamp_millis()
+    );
+}
+
+#[tokio::test]
+async fn a_guests_period_starts_at_their_own_first_measurement() {
+    let (app, _, guest) = household().await;
+    let html = text(app.send(get_with("/graphs", &guest)).await).await;
+    assert_eq!(event_labels(&html)[0], "12/01");
+}
+
+#[tokio::test]
+async fn full_covers_every_measurement() {
+    let app = TestApp::new().await;
+    app.at("2026-01-20T12:00:00Z");
+    let me = app.add_user("daniele", Role::Resident, Locale::En).await;
+    for at in ["2023-01-10T18:00:00Z", "2026-01-10T18:00:00Z"] {
+        app.log(&me, at, 4, &[], EventChoice::New { replacing: None })
+            .await;
+    }
+    let cookie = app.sign_in("daniele").await;
+    let html = text(app.send(get_with("/graphs?range=full", &cookie)).await).await;
+    assert!(html.contains(r#"value="full" checked"#), "{html}");
+    assert!(html.contains("<h2>Events per week</h2>"), "{html}");
+    assert_eq!(event_labels(&html)[0], "09/01");
+    let events: u64 = charts(&html)[1]["data"]["datasets"][0]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    assert_eq!(events, 2);
+}
+
+#[tokio::test]
+async fn a_period_outside_the_measurements_says_so() {
+    let (app, resident, _) = household().await;
+    let empty = TestApp::new().await;
+    empty.at("2026-01-20T12:00:00Z");
+    empty.add_user("daniele", Role::Resident, Locale::En).await;
+    let cookie = empty.sign_in("daniele").await;
+    for (app, cookie, path) in [
+        (&app, &resident, "/graphs?from=2025-01-01&to=2025-02-01"),
+        (&empty, &cookie, "/graphs"),
+        (&empty, &cookie, "/graphs?range=full"),
+    ] {
+        let response = app.send(get_with(path, cookie)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let html = text(response).await;
+        assert!(
+            html.contains("Nothing was logged in this period."),
+            "{path}: {html}"
+        );
+        assert!(charts(&html).is_empty(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn weekday_view_averages_each_weekday() {
+    let (app, resident, _) = household().await;
+    let date_html = text(app.send(get_with("/graphs", &resident)).await).await;
+    let response = app.send(get_with("/graphs?group=weekday", &resident)).await;
+    let html = text(response).await;
+    let by_weekday = charts(&html);
+    let intensity = &by_weekday[0];
+    assert_eq!(intensity["type"], "bar");
+    assert_eq!(
+        intensity["data"]["labels"],
+        serde_json::json!(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+    );
+    assert_eq!(intensity["time"], Value::Null);
+    // 10 January 2026 is a Saturday.
+    let daniele = &intensity["data"]["datasets"][0];
+    assert_eq!(daniele["group"], "person");
+    assert_eq!(daniele["data"][5], 3.0);
+    assert_eq!(daniele["data"][1], Value::Null);
+    // Two Mondays and two Saturdays from 10 to 20 January, one event on each day of the two.
+    let events = &by_weekday[1];
+    assert_eq!(events["data"]["datasets"][0]["data"][0], 0.5);
+    assert_eq!(events["data"]["datasets"][0]["data"][5], 0.5);
+    assert_eq!(events["options"]["scales"]["y"]["ticks"], Value::Null);
+    let areas = &by_weekday[2];
+    assert_eq!(areas["data"]["labels"][0], "Mon");
+    let heatmap = |html: &str| Page::parse(html).texts(".heatmap td");
+    assert_eq!(heatmap(&html), heatmap(&date_html));
+    for heading in [
+        "Smell intensity and PM2.5 by weekday",
+        "Average events per weekday",
+    ] {
+        assert!(
+            html.contains(&format!(">{heading}</h2>")),
+            "{heading}: {html}"
+        );
+    }
+    assert!(html.contains("on that weekday"), "{html}");
+    assert!(html.contains(r#"value="weekday" checked"#), "{html}");
+    assert!(date_html.contains(r#"value="date" checked"#), "{date_html}");
+    assert!(date_html.contains("<h2>Events per day</h2>"), "{date_html}");
+}
+
+#[tokio::test]
+async fn a_mistyped_year_does_not_stretch_the_period() {
+    let app = TestApp::new().await;
+    app.at("2026-01-20T12:00:00Z");
+    let me = app.add_user("daniele", Role::Resident, Locale::En).await;
+    for at in ["0026-01-10T18:00:00Z", "2026-01-10T18:00:00Z"] {
+        app.log(&me, at, 4, &[], EventChoice::New { replacing: None })
+            .await;
+    }
+    let cookie = app.sign_in("daniele").await;
+    let html = text(app.send(get_with("/graphs?range=full", &cookie)).await).await;
+    assert_eq!(event_labels(&html)[0], "10/01");
+    assert_eq!(event_labels(&html).len(), 11);
+}
+
+#[tokio::test]
+async fn weekday_events_keep_two_decimals() {
+    let app = TestApp::new().await;
+    app.at("2026-01-20T12:00:00Z");
+    let me = app.add_user("daniele", Role::Resident, Locale::En).await;
+    // Two Mondays with an event, out of the fifteen since 13 October.
+    for day in ["13", "20"] {
+        let at = format!("2025-10-{day}T18:00:00Z");
+        app.log(&me, &at, 4, &[], EventChoice::New { replacing: None })
+            .await;
+    }
+    let cookie = app.sign_in("daniele").await;
+    let path = "/graphs?range=full&group=weekday";
+    let html = text(app.send(get_with(path, &cookie)).await).await;
+    assert_eq!(charts(&html)[1]["data"]["datasets"][0]["data"][0], 0.13);
+}
+
+#[tokio::test]
+async fn no_chart_draws_an_average_line() {
+    let (app, resident, _) = household().await;
+    for path in ["/graphs", "/graphs?group=weekday"] {
+        let html = text(app.send(get_with(path, &resident)).await).await;
+        for chart in charts(&html) {
+            for label in labels(&chart) {
+                assert!(!label.to_lowercase().contains("average"), "{path}: {label}");
+            }
+        }
+    }
 }

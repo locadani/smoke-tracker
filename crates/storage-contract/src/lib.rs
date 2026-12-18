@@ -85,6 +85,7 @@ macro_rules! contract_tests {
             entries::moving_an_entry_to_an_unknown_event_is_rejected,
             entries::an_unknown_symptom_rolls_back_the_entry,
             entries::entries_between_returns_live_entries_with_their_children,
+            entries::the_first_measurement_is_the_earliest_live_entry,
             entries::a_reading_can_stand_alone_or_join_an_event,
             entries::correcting_and_deleting_a_reading_entry_are_audited,
             entries::a_reading_for_an_unknown_event_is_rejected,

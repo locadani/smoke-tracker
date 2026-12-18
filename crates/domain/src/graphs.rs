@@ -64,6 +64,20 @@ impl Period {
         }
     }
 
+    /// Every day from the first measurement to today, however long: the Full quick pick, which
+    /// [`Self::MAX_DAYS`] does not bound. `None` when `first` comes after `today`.
+    pub fn full(first: NaiveDate, today: NaiveDate) -> Option<Self> {
+        (first <= today).then_some(Self { first, last: today })
+    }
+
+    /// The part of this period from the first measurement to today, or `None` when they do not
+    /// overlap.
+    pub fn within(self, first: NaiveDate, today: NaiveDate) -> Option<Self> {
+        let first = self.first.max(first);
+        let last = self.last.min(today);
+        (first <= last).then_some(Self { first, last })
+    }
+
     pub fn first_day(&self) -> NaiveDate {
         self.first
     }
@@ -277,6 +291,17 @@ pub fn events_per_bucket(
     period: Period,
     schedule: &DailySchedule,
 ) -> Vec<(NaiveDate, usize)> {
+    let mut counts = zeroed(period, 0);
+    for day in event_days(reports, schedule) {
+        if let Some(count) = counts.get_mut(&period.bucket_of(day)) {
+            *count += 1;
+        }
+    }
+    counts.into_iter().collect()
+}
+
+/// The local day of each event's earliest report among `reports`.
+fn event_days(reports: &[ReportView], schedule: &DailySchedule) -> impl Iterator<Item = NaiveDate> {
     let mut first_seen: BTreeMap<EventId, DateTime<Utc>> = BTreeMap::new();
     for report in reports {
         if let Some(event) = report.event_id {
@@ -286,13 +311,54 @@ pub fn events_per_bucket(
                 .or_insert(report.observed_at);
         }
     }
-    let mut counts = zeroed(period, 0);
-    for at in first_seen.into_values() {
-        if let Some(count) = counts.get_mut(&period.bucket_of(schedule.local_date(at))) {
-            *count += 1;
+    first_seen.into_values().map(|at| schedule.local_date(at))
+}
+
+/// The mean of `values`, or `None` when there are none.
+fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let (count, total) = values
+        .into_iter()
+        .fold((0u32, 0.0), |(count, total), value| {
+            (count + 1, total + value)
+        });
+    (count > 0).then(|| total / f64::from(count))
+}
+
+/// The mean of the values on each weekday, Monday first; `None` for a weekday with none.
+pub fn weekday_means(values: impl IntoIterator<Item = (NaiveDate, f64)>) -> [Option<f64>; 7] {
+    let mut days: [Vec<f64>; 7] = Default::default();
+    for (day, value) in values {
+        days[weekday_index(day)].push(value);
+    }
+    days.map(mean)
+}
+
+/// The events per Monday, per Tuesday and so on: those that fell on that weekday, divided by
+/// how often it occurs in `period`. `None` for a weekday the period does not hold.
+pub fn events_by_weekday(
+    reports: &[ReportView],
+    period: Period,
+    schedule: &DailySchedule,
+) -> [Option<f64>; 7] {
+    let mut events = [0u32; 7];
+    for day in event_days(reports, schedule) {
+        if period.first <= day && day <= period.last {
+            events[weekday_index(day)] += 1;
         }
     }
-    counts.into_iter().collect()
+    let mut occurrences = [0u32; 7];
+    let days = std::iter::successors(Some(period.first), |day| day.succ_opt());
+    for day in days.take_while(|&day| day <= period.last) {
+        occurrences[weekday_index(day)] += 1;
+    }
+    std::array::from_fn(|i| {
+        (occurrences[i] > 0).then(|| f64::from(events[i]) / f64::from(occurrences[i]))
+    })
+}
+
+/// 0 for Monday to 6 for Sunday.
+fn weekday_index(day: NaiveDate) -> usize {
+    day.weekday().num_days_from_monday() as usize
 }
 
 /// The levels one room was given at one hour of the day.
@@ -367,13 +433,28 @@ pub fn area_levels(
     period: Period,
     schedule: &DailySchedule,
 ) -> Vec<(NaiveDate, AreaLevels)> {
-    let areas: BTreeMap<RoomId, RoomArea> = rooms.iter().map(|r| (r.id, r.area)).collect();
     let mut buckets = zeroed(period, AreaLevels::default());
+    for (day, levels) in daily_area_levels(reports, rooms, schedule) {
+        if let Some(bucket) = buckets.get_mut(&period.bucket_of(day)) {
+            bucket.inside = bucket.inside.max(levels.inside);
+            bucket.common = bucket.common.max(levels.common);
+        }
+    }
+    buckets.into_iter().collect()
+}
+
+/// Each area's highest level on every local day with a report.
+pub fn daily_area_levels(
+    reports: &[ReportView],
+    rooms: &[Room],
+    schedule: &DailySchedule,
+) -> BTreeMap<NaiveDate, AreaLevels> {
+    let areas: BTreeMap<RoomId, RoomArea> = rooms.iter().map(|r| (r.id, r.area)).collect();
+    let mut days: BTreeMap<NaiveDate, AreaLevels> = BTreeMap::new();
     for report in reports {
-        let bucket = period.bucket_of(schedule.local_date(report.observed_at));
-        let Some(levels) = buckets.get_mut(&bucket) else {
-            continue;
-        };
+        let levels = days
+            .entry(schedule.local_date(report.observed_at))
+            .or_default();
         for room in report.values.rooms() {
             let highest = match areas.get(&room.room) {
                 Some(RoomArea::Inside) => &mut levels.inside,
@@ -383,7 +464,7 @@ pub fn area_levels(
             *highest = (*highest).max(Some(room.level));
         }
     }
-    buckets.into_iter().collect()
+    days
 }
 
 /// Every bucket of `period`, each holding `empty`.
@@ -524,6 +605,54 @@ mod tests {
             None,
             "732 days"
         );
+    }
+
+    #[test]
+    fn a_period_is_limited_to_the_first_measurement_and_today() {
+        let year = Period::year(date("2026-06-01"));
+        let limited = year.within(date("2026-03-10"), date("2026-10-14")).unwrap();
+        assert_eq!(
+            (limited.first_day(), limited.last_day()),
+            (date("2026-03-10"), date("2026-10-14"))
+        );
+        assert_eq!(year.within(date("2027-01-01"), date("2027-02-01")), None);
+        let november = Period::month(date("2026-11-01"));
+        assert_eq!(
+            november.within(date("2026-01-01"), date("2026-10-14")),
+            None
+        );
+    }
+
+    #[test]
+    fn full_has_no_two_year_limit() {
+        let full = Period::full(date("2020-01-01"), date("2026-10-14")).unwrap();
+        assert!(full.days() > Period::MAX_DAYS);
+        assert_eq!(full.granularity(), Granularity::Week);
+        assert_eq!(Period::full(date("2026-10-15"), date("2026-10-14")), None);
+    }
+
+    #[test]
+    fn the_mean_of_nothing_is_nothing() {
+        assert_eq!(mean([]), None);
+        assert_eq!(mean([2.0, 4.0]), Some(3.0));
+    }
+
+    #[test]
+    fn events_by_weekday_divide_by_how_often_the_weekday_occurs() {
+        // Thursday 1 January 2026, at 21:00 in Rome.
+        let reports = [report(1, 1, "2026-01-01T20:00:00Z", &[(1, 4)], &[])];
+        let ten_days = Period::new(date("2026-01-01"), date("2026-01-10")).unwrap();
+        let days = events_by_weekday(&reports, ten_days, &rome());
+        assert_eq!(days[3], Some(0.5), "two Thursdays");
+        assert_eq!(days[0], Some(0.0));
+        let two_days = Period::new(date("2026-01-01"), date("2026-01-02")).unwrap();
+        assert_eq!(events_by_weekday(&reports, two_days, &rome())[0], None);
+    }
+
+    #[test]
+    fn weekday_means_start_on_monday() {
+        let means = weekday_means([(date("2026-01-05"), 2.0), (date("2026-01-12"), 4.0)]);
+        assert_eq!(means, [Some(3.0), None, None, None, None, None, None]);
     }
 
     #[test]

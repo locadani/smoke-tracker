@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT observed_at FROM log_entries WHERE deleted_at IS NULL AND observed_at >= $1 ORDER BY observed_at LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "observed_at",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "log_entries",
+            "name": "observed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fb345476ea0ea4556f4345038042f738296afaf392bed2a09415cce6cd385696"
+}

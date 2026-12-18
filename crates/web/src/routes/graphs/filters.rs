@@ -13,11 +13,12 @@ use crate::routes::people::role_key;
 use crate::{labels, time};
 
 /// The quick picks of the period: (address value, translation key).
-const RANGES: [(&str, &str); 4] = [
+const RANGES: [(&str, &str); 5] = [
     ("month", "graphs-range-month"),
     ("7d", "graphs-range-7d"),
     ("30d", "graphs-range-30d"),
     ("year", "graphs-range-year"),
+    ("full", "graphs-range-full"),
 ];
 
 /// The areas: (address value, area, translation key); "all" is no area.
@@ -35,15 +36,30 @@ fn key_of(table: &[(&str, &'static str)], value: &str) -> &'static str {
         .map_or("", |&(_, key)| key)
 }
 
-fn range_period(value: &str, today: NaiveDate) -> Option<Period> {
+/// `first` is the day of the first measurement; with none, "full" is today alone.
+fn range_period(value: &str, today: NaiveDate, first: Option<NaiveDate>) -> Option<Period> {
     match value {
         "month" => Some(Period::month(today)),
         "7d" => Some(Period::last_days(today, 7)),
         "30d" => Some(Period::last_days(today, 30)),
         "year" => Some(Period::year(today)),
+        "full" => Period::full(first.map_or(today, |first| first.min(today)), today),
         _ => None,
     }
 }
+
+/// What the charts over time are grouped by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GroupBy {
+    Date,
+    Weekday,
+}
+
+/// The groupings: (address value, grouping, translation key).
+const GROUPS: [(&str, GroupBy, &str); 2] = [
+    ("date", GroupBy::Date, "graphs-group-date"),
+    ("weekday", GroupBy::Weekday, "graphs-group-weekday"),
+];
 
 fn day_part_value(part: DayPart) -> &'static str {
     match part {
@@ -69,6 +85,7 @@ pub(crate) struct Selection {
     /// The quick pick, or `None` for dates typed in From and To.
     pub(crate) range: Option<&'static str>,
     pub(crate) period: Period,
+    pub(crate) group: GroupBy,
     pub(crate) filter: Filter,
 }
 
@@ -76,7 +93,12 @@ pub(crate) struct Selection {
 /// default: this month, all rooms, everyone, any time, any level. Typed dates win over a quick
 /// pick when both are valid and form a period. A person is kept only when `people` may be
 /// chosen from (never for guests) and is one of them.
-pub(crate) fn read(query: &Pairs, today: NaiveDate, people: &[User]) -> Selection {
+pub(crate) fn read(
+    query: &Pairs,
+    today: NaiveDate,
+    first: Option<NaiveDate>,
+    people: &[User],
+) -> Selection {
     let date = |name| {
         query
             .get(name)
@@ -95,7 +117,7 @@ pub(crate) fn read(query: &Pairs, today: NaiveDate, people: &[User]) -> Selectio
         None => RANGES
             .iter()
             .find(|(value, _)| query.get("range") == Some(*value))
-            .and_then(|&(value, _)| range_period(value, today).map(|p| (Some(value), p)))
+            .and_then(|&(value, _)| range_period(value, today, first).map(|p| (Some(value), p)))
             .unwrap_or((Some("month"), Period::month(today))),
     };
     let area = AREAS
@@ -110,6 +132,10 @@ pub(crate) fn read(query: &Pairs, today: NaiveDate, people: &[User]) -> Selectio
     Selection {
         range,
         period,
+        group: GROUPS
+            .iter()
+            .find(|(value, ..)| query.get("group") == Some(*value))
+            .map_or(GroupBy::Date, |&(_, group, _)| group),
         filter: Filter {
             rooms: query
                 .ids("room")
@@ -149,6 +175,7 @@ pub(crate) struct FiltersView {
     pub(crate) from: String,
     pub(crate) to: String,
     pub(crate) areas: Vec<Choice<&'static str>>,
+    pub(crate) groups: Vec<Choice<&'static str>>,
     pub(crate) rooms: Vec<Choice>,
     /// `None` for guests, who see only their own data.
     pub(crate) people: Option<Vec<PersonOption>>,
@@ -229,6 +256,9 @@ pub(crate) fn view(
     if filter.hide_clean {
         summary.push(tr.t("graphs-no-clean"));
     }
+    if selection.group == GroupBy::Weekday {
+        summary.push(tr.t("graphs-by-weekday"));
+    }
     FiltersView {
         summary: summary.join(" · "),
         ranges: RANGES
@@ -247,6 +277,14 @@ pub(crate) fn view(
                 value,
                 label: tr.t(key),
                 checked: value == area_value,
+            })
+            .collect(),
+        groups: GROUPS
+            .iter()
+            .map(|&(value, group, key)| Choice {
+                value,
+                label: tr.t(key),
+                checked: selection.group == group,
             })
             .collect(),
         rooms: rooms
@@ -293,6 +331,7 @@ pub(crate) fn keys() -> Vec<&'static str> {
         .iter()
         .map(|&(_, key)| key)
         .chain(AREAS.iter().map(|&(_, _, key)| key))
+        .chain(GROUPS.iter().map(|&(_, _, key)| key))
         .chain(DayPart::ALL.into_iter().map(day_part_key))
         .collect()
 }
@@ -324,6 +363,7 @@ mod tests {
         read(
             &Pairs::of(pairs),
             date("2026-10-14"),
+            None,
             &[user(1, "daniele"), user(2, "partner")],
         )
     }
@@ -406,6 +446,16 @@ mod tests {
     }
 
     #[test]
+    fn the_graphs_group_by_date_unless_the_address_asks_for_weekdays() {
+        assert_eq!(read_query(&[]).group, GroupBy::Date);
+        assert_eq!(read_query(&[("group", "junk")]).group, GroupBy::Date);
+        let weekday = read_query(&[("group", "weekday")]);
+        assert_eq!(weekday.group, GroupBy::Weekday);
+        let view = view(Tr(Locale::En), &weekday, &[], None);
+        assert_eq!(view.summary, "This month · by weekday");
+    }
+
+    #[test]
     fn the_summary_names_every_filter_in_use() {
         let tr = Tr(Locale::En);
         let people = [user(1, "daniele")];
@@ -417,6 +467,7 @@ mod tests {
                 ("area", "inside"),
             ]),
             date("2026-10-14"),
+            None,
             &people,
         );
         let view = view(tr, &selection, &[], Some(&people));
@@ -432,6 +483,7 @@ mod tests {
                 ("clean", "hide"),
             ]),
             date("2026-10-14"),
+            None,
             &people,
         );
         let view = super::view(tr, &typed, &[], None);

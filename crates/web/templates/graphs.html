@@ -20,6 +20,12 @@
     </div>
   </fieldset>
   <fieldset class="stack">
+    <legend>{{ tr.t("graphs-group") }}</legend>
+    <div class="segmented">
+      {% for pick in filters.groups %}{% call c::chip("radio", "group", pick.value, pick.label, pick.checked) %}{% endcall %}{% endfor %}
+    </div>
+  </fieldset>
+  <fieldset class="stack">
     <legend>{{ tr.t("graphs-where") }}</legend>
     <div class="segmented">
       {% for pick in filters.areas %}{% call c::chip("radio", "area", pick.value, pick.label, pick.checked) %}{% endcall %}{% endfor %}
@@ -62,7 +68,7 @@
 <p class="card muted">{{ tr.t("graphs-none") }}</p>
 {% else %}
 <section class="card" data-series-chart>
-  <h2 data-series-title data-both="{{ tr.t("graphs-series-both-title") }}" data-intensity="{{ tr.t("graphs-intensity") }}" data-pm25="{{ tr.t("graphs-series-pm25-title") }}">{{ tr.t("graphs-series-both-title") }}</h2>
+  <h2 data-series-title data-both="{{ tr.t(both_key) }}" data-intensity="{{ tr.t(intensity_key) }}" data-pm25="{{ tr.t(pm25_key) }}">{{ tr.t(both_key) }}</h2>
   <div class="segmented" data-series hidden>
     {% call c::chip("radio", "series", "both", tr.t("graphs-series-both"), true) %}{% endcall %}
     {% call c::chip("radio", "series", "intensity", tr.t("graphs-series-intensity"), false) %}{% endcall %}
@@ -74,7 +80,7 @@
     {% call c::chip("radio", "lines", "everyone", tr.t("graphs-everyone"), false) %}{% endcall %}
   </div>
   {% endif %}
-  {% call c::chart(intensity, tr.t("graphs-series-both-title"), tr.t("graphs-needs-js")) %}{% endcall %}
+  {% call c::chart(intensity, tr.t(both_key), tr.t("graphs-needs-js")) %}{% endcall %}
 </section>
 <section class="card">
   <h2>{{ tr.t(events_key) }}</h2>
@@ -110,7 +116,7 @@
 </section>
 <section class="card">
   <h2>{{ tr.t("graphs-areas") }}</h2>
-  <p class="hint">{{ tr.t("graphs-areas-hint") }}</p>
+  <p class="hint">{{ tr.t(areas_hint_key) }}</p>
   {% call c::chart(areas, tr.t("graphs-areas"), tr.t("graphs-needs-js")) %}{% endcall %}
 </section>
 {% endif %}
