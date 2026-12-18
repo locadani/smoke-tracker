@@ -812,3 +812,61 @@ async fn the_weekday_events_average_stays_per_day_over_a_long_period() {
     let html = text(app.send(get_with(path, &cookie)).await).await;
     assert_eq!(averages(&charts(&html)[1]), [("Average 0.1", "", "muted")]);
 }
+
+#[tokio::test]
+async fn a_mistyped_year_does_not_stretch_the_period() {
+    let app = TestApp::new().await;
+    app.at("2026-01-20T12:00:00Z");
+    let me = app.add_user("daniele", Role::Resident, Locale::En).await;
+    for at in ["0026-01-10T18:00:00Z", "2026-01-10T18:00:00Z"] {
+        app.log(&me, at, 4, &[], EventChoice::New { replacing: None })
+            .await;
+    }
+    let cookie = app.sign_in("daniele").await;
+    let html = text(app.send(get_with("/graphs?range=full", &cookie)).await).await;
+    assert_eq!(event_labels(&html)[0], "10/01");
+    assert_eq!(event_labels(&html).len(), 11);
+}
+
+#[tokio::test]
+async fn weekday_events_keep_two_decimals() {
+    let app = TestApp::new().await;
+    app.at("2026-01-20T12:00:00Z");
+    let me = app.add_user("daniele", Role::Resident, Locale::En).await;
+    // Two Mondays with an event, out of the fifteen since 13 October.
+    for day in ["13", "20"] {
+        let at = format!("2025-10-{day}T18:00:00Z");
+        app.log(&me, &at, 4, &[], EventChoice::New { replacing: None })
+            .await;
+    }
+    let cookie = app.sign_in("daniele").await;
+    let path = "/graphs?range=full&group=weekday";
+    let html = text(app.send(get_with(path, &cookie)).await).await;
+    assert_eq!(charts(&html)[1]["data"]["datasets"][0]["data"][0], 0.13);
+}
+
+#[tokio::test]
+async fn the_weekday_area_average_is_that_of_the_bars() {
+    let app = TestApp::new().await;
+    app.at("2026-01-20T12:00:00Z");
+    let me = app.add_user("daniele", Role::Resident, Locale::En).await;
+    let living = app.room("room-living-room").await;
+    // Two Saturdays (4 and 6) and one Monday (9): the bars are 5 and 9.
+    for (at, level) in [
+        ("2026-01-10T18:00:00Z", 4),
+        ("2026-01-12T18:00:00Z", 9),
+        ("2026-01-17T18:00:00Z", 6),
+    ] {
+        app.log(
+            &me,
+            at,
+            level,
+            &[living],
+            EventChoice::New { replacing: None },
+        )
+        .await;
+    }
+    let cookie = app.sign_in("daniele").await;
+    let html = text(app.send(get_with("/graphs?group=weekday", &cookie)).await).await;
+    assert_eq!(averages(&charts(&html)[2])[0].0, "Inside: average 7.0");
+}

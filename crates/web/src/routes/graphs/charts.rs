@@ -263,8 +263,18 @@ pub(crate) fn weekday_labels(tr: Tr) -> Vec<String> {
 
 /// Means as a weekday chart draws them: one decimal, `null` where there is none.
 pub(crate) fn weekday_values(means: [Option<f64>; 7]) -> Vec<Value> {
-    means
-        .map(|mean| json!(mean.map(|value| (value * 10.0).round() / 10.0)))
+    rounded(means, 10.0)
+}
+
+/// Events per weekday, with two decimals: they are small numbers, and one would show a weekday
+/// with a few events as 0.
+pub(crate) fn weekday_counts(counts: [Option<f64>; 7]) -> Vec<Value> {
+    rounded(counts, 100.0)
+}
+
+fn rounded(values: [Option<f64>; 7], steps: f64) -> Vec<Value> {
+    values
+        .map(|value| json!(value.map(|value| (value * steps).round() / steps)))
         .to_vec()
 }
 

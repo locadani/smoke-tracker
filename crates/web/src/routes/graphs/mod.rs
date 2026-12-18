@@ -14,6 +14,7 @@ use askama::Template;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
+use chrono::NaiveDate;
 use serde_json::json;
 use smoke_domain::graphs::{
     AreaLevels, Granularity, area_levels, daily_area_levels, event_rate, events_by_weekday,
@@ -26,7 +27,7 @@ use smoke_domain::types::UserId;
 
 use self::charts::{
     HeatRow, add_average, area_chart, bucket_labels, count_chart, heat_rows, intensity_chart,
-    symptom_chart, weekday_intensity_chart, weekday_labels, weekday_values,
+    symptom_chart, weekday_counts, weekday_intensity_chart, weekday_labels, weekday_values,
 };
 use self::filters::{FiltersView, GroupBy};
 use crate::auth::CurrentUser;
@@ -35,6 +36,7 @@ use crate::forms::QueryPairs;
 use crate::header::{SignedIn, Tab};
 use crate::i18n::Tr;
 use crate::state::AppState;
+use crate::time::SUPPORTED_YEARS;
 
 #[derive(Template)]
 #[template(path = "graphs.html")]
@@ -74,9 +76,13 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
     let users = state.store.users().await?;
     let people = (!own_only).then_some(users.as_slice());
     let today = schedule.local_date(now);
+    // A mistyped year, such as 0026, must not stretch the graphs back over centuries: the same
+    // floor as for typed dates.
+    let floor = NaiveDate::from_ymd_opt(*SUPPORTED_YEARS.start(), 1, 1)
+        .expect("the first supported year has a 1 January");
     let first = state
         .store
-        .first_observed_at(own_only.then_some(user.id))
+        .first_observed_at(own_only.then_some(user.id), schedule.day_span(floor).0)
         .await?
         .map(|at| schedule.local_date(at));
     let selection = filters::read(&query, today, first, people.unwrap_or_default());
@@ -143,7 +149,7 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
             (intensity, events, areas)
         }
         GroupBy::Weekday => {
-            let counts = weekday_values(events_by_weekday(&reports, period, schedule));
+            let counts = weekday_counts(events_by_weekday(&reports, period, schedule));
             let mut events = count_chart(
                 tr.t("graphs-events-label"),
                 weekday_labels(tr),
@@ -168,13 +174,14 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
             };
             let inside = series(|l| l.inside.map(|v| v.get()));
             let common = series(|l| l.common.map(|v| v.get()));
-            let average = |values: &[(_, f64)]| mean(values.iter().map(|&(_, v)| v));
-            let averages = [average(&inside), average(&common)];
+            let inside = weekday_means(inside);
+            let common = weekday_means(common);
+            let averages = [inside, common].map(|bars| mean(bars.into_iter().flatten()));
             let areas = area_chart(
                 tr,
                 weekday_labels(tr),
-                weekday_values(weekday_means(inside)),
-                weekday_values(weekday_means(common)),
+                weekday_values(inside),
+                weekday_values(common),
                 averages,
             );
             let intensity =

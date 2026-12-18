@@ -549,13 +549,20 @@ impl EntryRepo for PostgresStore {
         )
     }
 
-    async fn first_observed_at(&self, user: Option<UserId>) -> StoreResult<Option<DateTime<Utc>>> {
+    async fn first_observed_at(
+        &self,
+        user: Option<UserId>,
+        since: DateTime<Utc>,
+    ) -> StoreResult<Option<DateTime<Utc>>> {
+        let since = micros(since);
         let mut conn = self.read().await?;
         let first = match user {
             Some(user) => {
                 sqlx::query_scalar!(
                     "SELECT observed_at FROM log_entries \
-                     WHERE deleted_at IS NULL AND user_id = $1 ORDER BY observed_at LIMIT 1",
+                     WHERE deleted_at IS NULL AND observed_at >= $1 AND user_id = $2 \
+                     ORDER BY observed_at LIMIT 1",
+                    since,
                     user.0,
                 )
                 .fetch_optional(&mut *conn)
@@ -564,7 +571,8 @@ impl EntryRepo for PostgresStore {
             None => {
                 sqlx::query_scalar!(
                     "SELECT observed_at FROM log_entries \
-                     WHERE deleted_at IS NULL ORDER BY observed_at LIMIT 1",
+                     WHERE deleted_at IS NULL AND observed_at >= $1 ORDER BY observed_at LIMIT 1",
+                    since,
                 )
                 .fetch_optional(&mut *conn)
                 .await

@@ -613,7 +613,13 @@ pub async fn entries_between_returns_live_entries_with_their_children<S: Store>(
 }
 
 pub async fn the_first_measurement_is_the_earliest_live_entry<S: Store>(fx: &Fixture<S>) {
-    assert_eq!(fx.store.first_observed_at(None).await.unwrap(), None);
+    assert_eq!(
+        fx.store
+            .first_observed_at(None, start() - TimeDelta::days(1))
+            .await
+            .unwrap(),
+        None
+    );
     // The scene's seed entry is at `start() - 60 min`.
     let scene = scene(fx).await;
     let room = scene.rooms[0].id;
@@ -625,10 +631,14 @@ pub async fn the_first_measurement_is_the_earliest_live_entry<S: Store>(fx: &Fix
     tx.delete_entry(deleted.id).await.unwrap();
     tx.commit().await.unwrap();
 
-    let first = |user| fx.store.first_observed_at(user);
+    let first = |user| fx.store.first_observed_at(user, at(1000));
     assert_eq!(first(None).await.unwrap(), Some(at(90)));
     assert_eq!(first(Some(scene.user.id)).await.unwrap(), Some(at(90)));
     assert_eq!(first(Some(UserId(999_999))).await.unwrap(), None);
+    // Anything before `since` is passed over, and `since` itself counts.
+    let since = |minutes| fx.store.first_observed_at(None, at(minutes));
+    assert_eq!(since(80).await.unwrap(), Some(at(80)));
+    assert_eq!(since(79).await.unwrap(), Some(at(60)));
 }
 
 pub async fn a_reading_can_stand_alone_or_join_an_event<S: Store>(fx: &Fixture<S>) {
