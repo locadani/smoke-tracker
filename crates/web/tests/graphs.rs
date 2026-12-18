@@ -748,3 +748,65 @@ async fn the_average_of_a_single_day_is_a_visible_point() {
     let html = text(app.send(get_with(path, &resident)).await).await;
     assert_eq!(charts(&html)[1]["data"]["datasets"][1]["pointRadius"], 3);
 }
+
+#[tokio::test]
+async fn weekday_view_averages_each_weekday() {
+    let (app, resident, _) = household().await;
+    let date_html = text(app.send(get_with("/graphs", &resident)).await).await;
+    let response = app.send(get_with("/graphs?group=weekday", &resident)).await;
+    let html = text(response).await;
+    let by_weekday = charts(&html);
+    let intensity = &by_weekday[0];
+    assert_eq!(intensity["type"], "bar");
+    assert_eq!(
+        intensity["data"]["labels"],
+        serde_json::json!(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+    );
+    assert_eq!(intensity["time"], Value::Null);
+    // 10 January 2026 is a Saturday.
+    let daniele = &intensity["data"]["datasets"][0];
+    assert_eq!(daniele["group"], "person");
+    assert_eq!(daniele["data"][5], 3.0);
+    assert_eq!(daniele["data"][1], Value::Null);
+    assert_eq!(averages(intensity).len(), 2);
+    // Two Mondays and two Saturdays from 10 to 20 January, one event on each day of the two.
+    let events = &by_weekday[1];
+    assert_eq!(events["data"]["datasets"][0]["data"][0], 0.5);
+    assert_eq!(events["data"]["datasets"][0]["data"][5], 0.5);
+    assert_eq!(events["options"]["scales"]["y"]["ticks"], Value::Null);
+    assert_eq!(averages(events), [("Average 0.2", "", "muted")]);
+    let areas = &by_weekday[2];
+    assert_eq!(areas["data"]["labels"][0], "Mon");
+    let heatmap = |html: &str| Page::parse(html).texts(".heatmap td");
+    assert_eq!(heatmap(&html), heatmap(&date_html));
+    for heading in [
+        "Smell intensity and PM2.5 by weekday",
+        "Average events per weekday",
+    ] {
+        assert!(
+            html.contains(&format!(">{heading}</h2>")),
+            "{heading}: {html}"
+        );
+    }
+    assert!(html.contains("on that weekday"), "{html}");
+    assert!(html.contains(r#"value="weekday" checked"#), "{html}");
+    assert!(date_html.contains(r#"value="date" checked"#), "{date_html}");
+    assert!(date_html.contains("<h2>Events per day</h2>"), "{date_html}");
+}
+
+#[tokio::test]
+async fn the_weekday_events_average_stays_per_day_over_a_long_period() {
+    let app = TestApp::new().await;
+    app.at("2026-01-20T12:00:00Z");
+    let me = app.add_user("daniele", Role::Resident, Locale::En).await;
+    // 100 days before today, both included, with ten events.
+    for day in ["13", "14", "15", "16", "17", "18", "19", "20", "21", "22"] {
+        let at = format!("2025-10-{day}T18:00:00Z");
+        app.log(&me, &at, 4, &[], EventChoice::New { replacing: None })
+            .await;
+    }
+    let cookie = app.sign_in("daniele").await;
+    let path = "/graphs?range=full&group=weekday";
+    let html = text(app.send(get_with(path, &cookie)).await).await;
+    assert_eq!(averages(&charts(&html)[1]), [("Average 0.1", "", "muted")]);
+}

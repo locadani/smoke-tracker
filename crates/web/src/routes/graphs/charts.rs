@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Datelike, Months, NaiveDate, TimeDelta, Utc};
 use serde_json::{Value, json};
 use smoke_domain::graphs::{
-    AreaLevels, Granularity, Period, PersonLine, RoomHours, mean, symptom_counts,
+    Granularity, Period, PersonLine, RoomHours, mean, symptom_counts, weekday_means,
 };
 use smoke_domain::records::{ReadingView, ReportView, Room, Symptom};
 use smoke_domain::schedule::DailySchedule;
@@ -46,6 +46,17 @@ fn tick_values(period: Period, schedule: &DailySchedule) -> Vec<i64> {
         .map(|day| schedule.day_span(day).0.timestamp_millis())
         .collect()
 }
+
+/// The weekdays' translation keys, Monday first.
+pub(crate) const WEEKDAYS: [&str; 7] = [
+    "graphs-weekday-mon",
+    "graphs-weekday-tue",
+    "graphs-weekday-wed",
+    "graphs-weekday-thu",
+    "graphs-weekday-fri",
+    "graphs-weekday-sat",
+    "graphs-weekday-sun",
+];
 
 /// The colour tokens of the people's lines, in turn (`static/js/graphs.js` reads each token's
 /// value from the stylesheet, so dark mode and the palette live in one place).
@@ -88,28 +99,25 @@ pub(crate) fn add_average(tr: Tr, chart: &mut Value, average: f64, token: &str) 
     chart["options"]["plugins"]["legend"]["display"] = json!(true);
 }
 
-/// Intensity over time on the 0–10 axis and PM2.5 readings on their own axis on the right
-/// (spec §9). Each dataset names its `group`: one line per person ("person"), the same reports
-/// as one line ("everyone", hidden until the switch shows it, and left out when `everyone` is
-/// false because a person is chosen) and the readings ("pm25"). The x axis is milliseconds since
-/// the epoch.
-pub(crate) fn intensity_chart(
+/// The datasets both intensity charts have, in this order: one per person ("person"), the same
+/// reports as one ("everyone", hidden until the switch shows it, and left out when `everyone` is
+/// false because a person is chosen) and the readings ("pm25"). `data` turns a series of levels
+/// into the chart's points; `pm25` is the readings' points.
+fn level_datasets(
     tr: Tr,
     lines: &[PersonLine],
     names: &HashMap<UserId, String>,
-    readings: &[ReadingView],
     everyone: bool,
-    period: Period,
-    schedule: &DailySchedule,
-) -> Value {
-    let (from, to) = period.span(schedule);
+    data: impl Fn(&[(DateTime<Utc>, Level)]) -> Vec<Value>,
+    pm25: Option<Vec<Value>>,
+) -> Vec<Value> {
     let mut datasets: Vec<Value> = lines
         .iter()
         .zip(PERSON_TOKENS.iter().cycle())
         .map(|(line, token)| {
             json!({
                 "label": names.get(&line.user).map_or("", String::as_str),
-                "data": points(line.points.iter()),
+                "data": data(&line.points),
                 "yAxisID": "level",
                 "group": "person",
                 "token": token,
@@ -125,18 +133,14 @@ pub(crate) fn intensity_chart(
         all.sort_by_key(|&(at, _)| at);
         datasets.push(json!({
             "label": tr.t("graphs-everyone"),
-            "data": points(all.iter()),
+            "data": data(&all),
             "yAxisID": "level",
             "group": "everyone",
             "token": "accent",
             "hidden": true,
         }));
     }
-    if !readings.is_empty() {
-        let points: Vec<Value> = readings
-            .iter()
-            .map(|r| json!({ "x": r.observed_at.timestamp_millis(), "y": r.value.ugm3() }))
-            .collect();
+    if let Some(points) = pm25 {
         datasets.push(json!({
             "label": tr.t("graphs-pm25"),
             "data": points,
@@ -146,62 +150,152 @@ pub(crate) fn intensity_chart(
             "token": "amber",
         }));
     }
-    // The averages come last, over the reports and readings shown.
-    let flat = |value: f64| {
-        [from, to - TimeDelta::milliseconds(1)]
-            .map(|at| json!({ "x": at.timestamp_millis(), "y": value }))
-            .to_vec()
-    };
+    datasets
+}
+
+/// The average lines of an intensity chart, over the reports and readings shown; `flat` gives
+/// the points of a line at one value.
+fn level_averages(
+    tr: Tr,
+    lines: &[PersonLine],
+    readings: &[ReadingView],
+    flat: impl Fn(f64) -> Vec<Value>,
+) -> Vec<Value> {
     let levels = lines
         .iter()
         .flat_map(|line| &line.points)
         .map(|(_, level)| f64::from(level.get()));
-    if let Some(average) = mean(levels) {
-        let label = tr.t1("graphs-average", "value", &one_decimal(average));
-        let mut line = average_line(label, flat(average), "muted");
-        line["yAxisID"] = json!("level");
-        line["group"] = json!("average");
-        datasets.push(line);
-    }
-    if let Some(average) = mean(readings.iter().map(|r| r.value.ugm3())) {
-        let label = tr.t1("graphs-average-pm25", "value", &one_decimal(average));
-        let mut line = average_line(label, flat(average), "amber");
-        line["yAxisID"] = json!("pm25");
-        line["group"] = json!("pm25");
-        datasets.push(line);
-    }
+    let averages = [
+        (mean(levels), "graphs-average", "level", "average", "muted"),
+        (
+            mean(readings.iter().map(|r| r.value.ugm3())),
+            "graphs-average-pm25",
+            "pm25",
+            "pm25",
+            "amber",
+        ),
+    ];
+    averages
+        .into_iter()
+        .filter_map(|(average, key, axis, group, token)| {
+            let average = average?;
+            let label = tr.t1(key, "value", &one_decimal(average));
+            let mut line = average_line(label, flat(average), token);
+            line["yAxisID"] = json!(axis);
+            line["group"] = json!(group);
+            Some(line)
+        })
+        .collect()
+}
+
+/// The 0–10 axis and the PM2.5 axis of its own on the right.
+fn level_scales(tr: Tr) -> Value {
+    json!({
+        "level": {
+            "type": "linear",
+            "position": "left",
+            "min": 0,
+            "max": 10,
+            "title": { "display": true, "text": tr.t("rating-level") },
+        },
+        "pm25": {
+            "type": "linear",
+            "position": "right",
+            "display": "auto",
+            "beginAtZero": true,
+            "grid": { "drawOnChartArea": false },
+            "title": { "display": true, "text": tr.t("graphs-pm25") },
+        },
+    })
+}
+
+/// Intensity over time on the 0–10 axis and PM2.5 readings on their own axis (spec §9), with
+/// their averages last. Each dataset names its `group` for the switches. The x axis is
+/// milliseconds since the epoch.
+pub(crate) fn intensity_chart(
+    tr: Tr,
+    lines: &[PersonLine],
+    names: &HashMap<UserId, String>,
+    readings: &[ReadingView],
+    everyone: bool,
+    period: Period,
+    schedule: &DailySchedule,
+) -> Value {
+    let (from, to) = period.span(schedule);
+    let last = to - TimeDelta::milliseconds(1);
+    let pm25 = (!readings.is_empty()).then(|| {
+        readings
+            .iter()
+            .map(|r| json!({ "x": r.observed_at.timestamp_millis(), "y": r.value.ugm3() }))
+            .collect()
+    });
+    let mut datasets = level_datasets(tr, lines, names, everyone, |l| points(l.iter()), pm25);
+    datasets.extend(level_averages(tr, lines, readings, |value| {
+        [from, last]
+            .map(|at| json!({ "x": at.timestamp_millis(), "y": value }))
+            .to_vec()
+    }));
+    let mut scales = level_scales(tr);
+    scales["x"] = json!({
+        "type": "linear",
+        "min": from.timestamp_millis(),
+        "max": last.timestamp_millis(),
+    });
     json!({
         "type": "line",
         "data": { "datasets": datasets },
-        "options": {
-            "scales": {
-                "x": {
-                    "type": "linear",
-                    "min": from.timestamp_millis(),
-                    "max": (to - TimeDelta::milliseconds(1)).timestamp_millis(),
-                },
-                "level": {
-                    "type": "linear",
-                    "position": "left",
-                    "min": 0,
-                    "max": 10,
-                    "title": { "display": true, "text": tr.t("rating-level") },
-                },
-                "pm25": {
-                    "type": "linear",
-                    "position": "right",
-                    "display": "auto",
-                    "beginAtZero": true,
-                    "grid": { "drawOnChartArea": false },
-                    "title": { "display": true, "text": tr.t("graphs-pm25") },
-                },
-            },
-        },
+        "options": { "scales": scales },
         "time": {
             "zone": schedule.tz().name(),
             "locale": intl_locale(tr.0),
             "ticks": tick_values(period, schedule),
         },
+    })
+}
+
+/// Monday to Sunday, as the labels of the weekday charts.
+pub(crate) fn weekday_labels(tr: Tr) -> Vec<String> {
+    WEEKDAYS.iter().map(|key| tr.t(key)).collect()
+}
+
+/// Means as a weekday chart draws them: one decimal, `null` where there is none.
+pub(crate) fn weekday_values(means: [Option<f64>; 7]) -> Vec<Value> {
+    means
+        .map(|mean| json!(mean.map(|value| (value * 10.0).round() / 10.0)))
+        .to_vec()
+}
+
+/// The intensity chart grouped by weekday: the same datasets as bars, each weekday's mean.
+pub(crate) fn weekday_intensity_chart(
+    tr: Tr,
+    lines: &[PersonLine],
+    names: &HashMap<UserId, String>,
+    readings: &[ReadingView],
+    everyone: bool,
+    schedule: &DailySchedule,
+) -> Value {
+    let levels = |points: &[(DateTime<Utc>, Level)]| {
+        weekday_values(weekday_means(
+            points
+                .iter()
+                .map(|&(at, level)| (schedule.local_date(at), f64::from(level.get()))),
+        ))
+    };
+    let pm25 = (!readings.is_empty()).then(|| {
+        weekday_values(weekday_means(
+            readings
+                .iter()
+                .map(|r| (schedule.local_date(r.observed_at), r.value.ugm3())),
+        ))
+    });
+    let mut datasets = level_datasets(tr, lines, names, everyone, levels, pm25);
+    datasets.extend(level_averages(tr, lines, readings, |value| {
+        vec![json!(value); WEEKDAYS.len()]
+    }));
+    json!({
+        "type": "bar",
+        "data": { "labels": weekday_labels(tr), "datasets": datasets },
+        "options": { "scales": level_scales(tr) },
     })
 }
 
@@ -218,7 +312,7 @@ pub(crate) fn bucket_labels(tr: Tr, buckets: &[NaiveDate]) -> Vec<String> {
 pub(crate) fn count_chart(
     label: String,
     labels: Vec<String>,
-    counts: Vec<usize>,
+    counts: Vec<impl serde::Serialize>,
     across: bool,
 ) -> Value {
     let (index, value) = if across { ("y", "x") } else { ("x", "y") };
@@ -257,51 +351,38 @@ pub(crate) fn symptom_chart(tr: Tr, reports: &[ReportView], symptoms: &[Symptom]
     ))
 }
 
-/// Inside the home against common areas: each area's highest level per bucket, side by side.
-pub(crate) fn area_chart(tr: Tr, labels: Vec<String>, levels: &[(NaiveDate, AreaLevels)]) -> Value {
-    let series = |pick: fn(&AreaLevels) -> Option<u8>| -> Vec<Option<u8>> {
-        levels.iter().map(|(_, l)| pick(l)).collect()
-    };
-    let averages: Vec<Value> = [
-        (
-            "log-inside",
-            series(|l| l.inside.map(|v| v.get())),
-            "accent",
-        ),
-        ("log-common", series(|l| l.common.map(|v| v.get())), "amber"),
-    ]
-    .into_iter()
-    .filter_map(|(key, values, token)| {
-        let average = mean(values.into_iter().flatten().map(f64::from))?;
-        let label = tr.t2(
-            "graphs-average-of",
-            ("name", &tr.t(key)),
-            ("value", &one_decimal(average)),
-        );
-        Some(average_line(
-            label,
-            vec![json!(average); labels.len()],
-            token,
-        ))
-    })
-    .collect();
-    let mut chart = json!({
+/// Inside the home against common areas, side by side, one value per label and area. The
+/// averages, inside then common, are drawn as lines.
+pub(crate) fn area_chart(
+    tr: Tr,
+    labels: Vec<String>,
+    inside: Vec<Value>,
+    common: Vec<Value>,
+    averages: [Option<f64>; 2],
+) -> Value {
+    let areas = [("log-inside", "accent"), ("log-common", "amber")];
+    let mut datasets: Vec<Value> = areas
+        .iter()
+        .zip([inside, common])
+        .map(|(&(key, token), data)| json!({ "label": tr.t(key), "data": data, "token": token }))
+        .collect();
+    for ((key, token), average) in areas.into_iter().zip(averages) {
+        if let Some(average) = average {
+            let label = tr.t2(
+                "graphs-average-of",
+                ("name", &tr.t(key)),
+                ("value", &one_decimal(average)),
+            );
+            datasets.push(average_line(
+                label,
+                vec![json!(average); labels.len()],
+                token,
+            ));
+        }
+    }
+    json!({
         "type": "bar",
-        "data": {
-            "labels": labels,
-            "datasets": [
-                {
-                    "label": tr.t("log-inside"),
-                    "data": series(|l| l.inside.map(|v| v.get())),
-                    "token": "accent",
-                },
-                {
-                    "label": tr.t("log-common"),
-                    "data": series(|l| l.common.map(|v| v.get())),
-                    "token": "amber",
-                },
-            ],
-        },
+        "data": { "labels": labels, "datasets": datasets },
         "options": {
             "scales": {
                 "y": {
@@ -311,11 +392,7 @@ pub(crate) fn area_chart(tr: Tr, labels: Vec<String>, levels: &[(NaiveDate, Area
                 },
             },
         },
-    });
-    if let Some(datasets) = chart["data"]["datasets"].as_array_mut() {
-        datasets.extend(averages);
-    }
-    chart
+    })
 }
 
 /// One cell of the heatmap: the room's average level at that hour, rounded, which also picks

@@ -14,8 +14,10 @@ use askama::Template;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
+use serde_json::json;
 use smoke_domain::graphs::{
-    Granularity, area_levels, event_rate, events_per_bucket, intensity_lines, room_hours,
+    AreaLevels, Granularity, area_levels, daily_area_levels, event_rate, events_by_weekday,
+    events_per_bucket, events_per_day, intensity_lines, mean, room_hours, weekday_means,
 };
 use smoke_domain::permissions::{Action, can, can_see};
 use smoke_domain::records::{reading_views, report_views};
@@ -24,9 +26,9 @@ use smoke_domain::types::UserId;
 
 use self::charts::{
     HeatRow, add_average, area_chart, bucket_labels, count_chart, heat_rows, intensity_chart,
-    symptom_chart,
+    symptom_chart, weekday_intensity_chart, weekday_labels, weekday_values,
 };
-use self::filters::FiltersView;
+use self::filters::{FiltersView, GroupBy};
 use crate::auth::CurrentUser;
 use crate::error::{AppError, page};
 use crate::forms::QueryPairs;
@@ -46,6 +48,11 @@ struct GraphsPage {
     intensity: String,
     /// The By person | Everyone switch: for those who see everyone, while no person is chosen.
     everyone: bool,
+    /// The intensity heading for Both, Intensity and PM2.5.
+    both_key: &'static str,
+    intensity_key: &'static str,
+    pm25_key: &'static str,
+    areas_hint_key: &'static str,
     events_key: &'static str,
     events: String,
     hours: std::ops::Range<u8>,
@@ -99,22 +106,85 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
         .map(|u| (u.id, u.username.to_string()))
         .collect();
 
-    let labels = bucket_labels(tr, &period.buckets());
-    let events = events_per_bucket(&reports, period, schedule)
-        .into_iter()
-        .map(|(_, count)| count)
-        .collect();
-    let areas = area_levels(&reports, &rooms, period, schedule);
     let lines = intensity_lines(&reports);
     let everyone = !own_only && filter.person.is_none();
-    let intensity = intensity_chart(tr, &lines, &names, &readings, everyone, period, schedule);
-    let mut events = count_chart(tr.t("graphs-events-label"), labels.clone(), events, false);
-    add_average(
-        tr,
-        &mut events,
-        event_rate(&reports, period, schedule),
-        "muted",
-    );
+    let (intensity, events, areas) = match selection.group {
+        GroupBy::Date => {
+            let labels = bucket_labels(tr, &period.buckets());
+            let counts = events_per_bucket(&reports, period, schedule)
+                .into_iter()
+                .map(|(_, count)| count)
+                .collect();
+            let mut events =
+                count_chart(tr.t("graphs-events-label"), labels.clone(), counts, false);
+            add_average(
+                tr,
+                &mut events,
+                event_rate(&reports, period, schedule),
+                "muted",
+            );
+            let levels = area_levels(&reports, &rooms, period, schedule);
+            let series = |pick: fn(&AreaLevels) -> Option<u8>| {
+                levels.iter().map(|(_, l)| pick(l)).collect::<Vec<_>>()
+            };
+            let inside = series(|l| l.inside.map(|v| v.get()));
+            let common = series(|l| l.common.map(|v| v.get()));
+            let average =
+                |values: &[Option<u8>]| mean(values.iter().flatten().copied().map(f64::from));
+            let areas = area_chart(
+                tr,
+                labels,
+                inside.iter().map(|v| json!(v)).collect(),
+                common.iter().map(|v| json!(v)).collect(),
+                [average(&inside), average(&common)],
+            );
+            let intensity =
+                intensity_chart(tr, &lines, &names, &readings, everyone, period, schedule);
+            (intensity, events, areas)
+        }
+        GroupBy::Weekday => {
+            let counts = weekday_values(events_by_weekday(&reports, period, schedule));
+            let mut events = count_chart(
+                tr.t("graphs-events-label"),
+                weekday_labels(tr),
+                counts,
+                false,
+            );
+            // An average of events is rarely a whole number, so the axis may show decimals.
+            if let Some(axis) = events["options"]["scales"]["y"].as_object_mut() {
+                axis.remove("ticks");
+            }
+            add_average(
+                tr,
+                &mut events,
+                events_per_day(&reports, period, schedule),
+                "muted",
+            );
+            let days = daily_area_levels(&reports, &rooms, schedule);
+            let series = |pick: fn(&AreaLevels) -> Option<u8>| {
+                days.iter()
+                    .filter_map(|(&day, l)| Some((day, f64::from(pick(l)?))))
+                    .collect::<Vec<_>>()
+            };
+            let inside = series(|l| l.inside.map(|v| v.get()));
+            let common = series(|l| l.common.map(|v| v.get()));
+            let average = |values: &[(_, f64)]| mean(values.iter().map(|&(_, v)| v));
+            let averages = [average(&inside), average(&common)];
+            let areas = area_chart(
+                tr,
+                weekday_labels(tr),
+                weekday_values(weekday_means(inside)),
+                weekday_values(weekday_means(common)),
+                averages,
+            );
+            let intensity =
+                weekday_intensity_chart(tr, &lines, &names, &readings, everyone, schedule);
+            (intensity, events, areas)
+        }
+    };
+    let weekday = selection.group == GroupBy::Weekday;
+    let pick =
+        |date: &'static str, by_weekday: &'static str| if weekday { by_weekday } else { date };
     page(
         StatusCode::OK,
         &GraphsPage {
@@ -125,15 +195,20 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
             empty: reports.is_empty() && readings.is_empty(),
             intensity: intensity.to_string(),
             everyone,
-            events_key: match period.granularity() {
-                Granularity::Day => "graphs-events-day",
-                Granularity::Week => "graphs-events-week",
+            both_key: pick("graphs-series-both-title", "graphs-both-weekday"),
+            intensity_key: pick("graphs-intensity", "graphs-intensity-weekday"),
+            pm25_key: pick("graphs-series-pm25-title", "graphs-pm25-weekday"),
+            areas_hint_key: pick("graphs-areas-hint", "graphs-areas-weekday-hint"),
+            events_key: match (selection.group, period.granularity()) {
+                (GroupBy::Weekday, _) => "graphs-events-weekday",
+                (GroupBy::Date, Granularity::Day) => "graphs-events-day",
+                (GroupBy::Date, Granularity::Week) => "graphs-events-week",
             },
             events: events.to_string(),
             hours: 0..24,
             heatmap: heat_rows(tr, room_hours(&reports, schedule), &rooms),
             symptoms: symptom_chart(tr, &reports, &symptoms).map(|chart| chart.to_string()),
-            areas: area_chart(tr, labels, &areas).to_string(),
+            areas: areas.to_string(),
         },
     )
 }
@@ -141,7 +216,20 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
 /// Every key passed to the template through a variable, for the translation tests.
 #[cfg(test)]
 pub(crate) fn keys() -> Vec<&'static str> {
-    let mut keys = vec!["graphs-events-day", "graphs-events-week"];
+    let mut keys = vec![
+        "graphs-events-day",
+        "graphs-events-week",
+        "graphs-events-weekday",
+        "graphs-series-both-title",
+        "graphs-both-weekday",
+        "graphs-intensity",
+        "graphs-intensity-weekday",
+        "graphs-series-pm25-title",
+        "graphs-pm25-weekday",
+        "graphs-areas-hint",
+        "graphs-areas-weekday-hint",
+    ];
+    keys.extend(charts::WEEKDAYS);
     keys.extend(filters::keys());
     keys
 }
