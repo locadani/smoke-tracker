@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Datelike, Months, NaiveDate, TimeDelta, Utc};
 use serde_json::{Value, json};
 use smoke_domain::graphs::{
-    AreaLevels, Granularity, Period, PersonLine, RoomHours, symptom_counts,
+    AreaLevels, Granularity, Period, PersonLine, RoomHours, mean, symptom_counts,
 };
 use smoke_domain::records::{ReadingView, ReportView, Room, Symptom};
 use smoke_domain::schedule::DailySchedule;
@@ -55,6 +55,37 @@ fn points<'a>(levels: impl Iterator<Item = &'a (DateTime<Utc>, Level)>) -> Vec<V
     levels
         .map(|(at, level)| json!({ "x": at.timestamp_millis(), "y": level.get() }))
         .collect()
+}
+
+/// A dashed flat line at an average, through `points`; `label` says its value. A single point
+/// is drawn as a dot, since it makes no line.
+fn average_line(label: String, points: Vec<Value>, token: &str) -> Value {
+    let radius = if points.len() == 1 { 3 } else { 0 };
+    json!({
+        "type": "line",
+        "label": label,
+        "data": points,
+        "borderDash": [2, 3],
+        "pointRadius": radius,
+        "token": token,
+    })
+}
+
+/// One decimal, as the averages are shown.
+fn one_decimal(value: f64) -> String {
+    format!("{value:.1}")
+}
+
+/// Adds to a chart with one value per label the line of their average, and shows the legend
+/// that names it.
+pub(crate) fn add_average(tr: Tr, chart: &mut Value, average: f64, token: &str) {
+    let labels = chart["data"]["labels"].as_array().map_or(0, Vec::len);
+    let label = tr.t1("graphs-average", "value", &one_decimal(average));
+    let line = average_line(label, vec![json!(average); labels], token);
+    if let Some(datasets) = chart["data"]["datasets"].as_array_mut() {
+        datasets.push(line);
+    }
+    chart["options"]["plugins"]["legend"]["display"] = json!(true);
 }
 
 /// Intensity over time on the 0–10 axis and PM2.5 readings on their own axis on the right
@@ -114,6 +145,30 @@ pub(crate) fn intensity_chart(
             "group": "pm25",
             "token": "amber",
         }));
+    }
+    // The averages come last, over the reports and readings shown.
+    let flat = |value: f64| {
+        [from, to - TimeDelta::milliseconds(1)]
+            .map(|at| json!({ "x": at.timestamp_millis(), "y": value }))
+            .to_vec()
+    };
+    let levels = lines
+        .iter()
+        .flat_map(|line| &line.points)
+        .map(|(_, level)| f64::from(level.get()));
+    if let Some(average) = mean(levels) {
+        let label = tr.t1("graphs-average", "value", &one_decimal(average));
+        let mut line = average_line(label, flat(average), "muted");
+        line["yAxisID"] = json!("level");
+        line["group"] = json!("average");
+        datasets.push(line);
+    }
+    if let Some(average) = mean(readings.iter().map(|r| r.value.ugm3())) {
+        let label = tr.t1("graphs-average-pm25", "value", &one_decimal(average));
+        let mut line = average_line(label, flat(average), "amber");
+        line["yAxisID"] = json!("pm25");
+        line["group"] = json!("pm25");
+        datasets.push(line);
     }
     json!({
         "type": "line",
@@ -207,7 +262,30 @@ pub(crate) fn area_chart(tr: Tr, labels: Vec<String>, levels: &[(NaiveDate, Area
     let series = |pick: fn(&AreaLevels) -> Option<u8>| -> Vec<Option<u8>> {
         levels.iter().map(|(_, l)| pick(l)).collect()
     };
-    json!({
+    let averages: Vec<Value> = [
+        (
+            "log-inside",
+            series(|l| l.inside.map(|v| v.get())),
+            "accent",
+        ),
+        ("log-common", series(|l| l.common.map(|v| v.get())), "amber"),
+    ]
+    .into_iter()
+    .filter_map(|(key, values, token)| {
+        let average = mean(values.into_iter().flatten().map(f64::from))?;
+        let label = tr.t2(
+            "graphs-average-of",
+            ("name", &tr.t(key)),
+            ("value", &one_decimal(average)),
+        );
+        Some(average_line(
+            label,
+            vec![json!(average); labels.len()],
+            token,
+        ))
+    })
+    .collect();
+    let mut chart = json!({
         "type": "bar",
         "data": {
             "labels": labels,
@@ -233,7 +311,11 @@ pub(crate) fn area_chart(tr: Tr, labels: Vec<String>, levels: &[(NaiveDate, Area
                 },
             },
         },
-    })
+    });
+    if let Some(datasets) = chart["data"]["datasets"].as_array_mut() {
+        datasets.extend(averages);
+    }
+    chart
 }
 
 /// One cell of the heatmap: the room's average level at that hour, rounded, which also picks

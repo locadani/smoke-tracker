@@ -102,7 +102,15 @@ async fn residents_see_one_line_per_person_and_pm25_on_its_own_axis() {
     let intensity = &charts(&html)[0];
     assert_eq!(
         labels(intensity),
-        ["daniele", "partner", "guest", "Everyone", "PM2.5 (µg/m³)"]
+        [
+            "daniele",
+            "partner",
+            "guest",
+            "Everyone",
+            "PM2.5 (µg/m³)",
+            "Average 5.0",
+            "Average PM2.5 23.8"
+        ]
     );
     let groups: Vec<_> = intensity["data"]["datasets"]
         .as_array()
@@ -117,6 +125,8 @@ async fn residents_see_one_line_per_person_and_pm25_on_its_own_axis() {
             ("person", "series-2"),
             ("person", "series-3"),
             ("everyone", "accent"),
+            ("pm25", "amber"),
+            ("average", "muted"),
             ("pm25", "amber")
         ],
         "colours are token names, resolved by graphs.js"
@@ -167,7 +177,15 @@ async fn guests_see_graphs_of_their_own_reports_only() {
     assert!(!html.contains("daniele"), "{html}");
     assert!(!html.contains("partner"), "{html}");
     let charts = charts(&html);
-    assert_eq!(labels(&charts[0]), ["guest", "PM2.5 (µg/m³)"]);
+    assert_eq!(
+        labels(&charts[0]),
+        [
+            "guest",
+            "PM2.5 (µg/m³)",
+            "Average 5.0",
+            "Average PM2.5 12.0"
+        ]
+    );
     assert_eq!(charts[0]["data"]["datasets"][1]["data"][0]["y"], 12.0);
     let events: Vec<u64> = charts[1]["data"]["datasets"][0]["data"]
         .as_array()
@@ -346,7 +364,22 @@ async fn symptoms_and_areas_are_compared() {
         serde_json::json!([2, 1])
     );
     let areas = &charts[3];
-    assert_eq!(labels(areas), ["Inside", "Common areas"]);
+    assert_eq!(
+        labels(areas),
+        [
+            "Inside",
+            "Common areas",
+            "Inside: average 7.0",
+            "Common areas: average 2.0"
+        ]
+    );
+    assert_eq!(
+        averages(areas),
+        [
+            ("Inside: average 7.0", "", "accent"),
+            ("Common areas: average 2.0", "", "amber")
+        ]
+    );
     assert_eq!(areas["data"]["datasets"][0]["data"][0], 7);
     assert_eq!(areas["data"]["datasets"][1]["data"][0], 2);
     assert_eq!(areas["data"]["datasets"][0]["data"][1], Value::Null);
@@ -549,7 +582,10 @@ async fn a_viewer_sees_everyone_and_may_choose_a_person() {
     let html = text(app.send(get_with("/graphs", &viewer)).await).await;
     assert!(!html.contains("only your own"), "{html}");
     let charts = charts(&html);
-    assert_eq!(labels(&charts[0]), ["daniele", "partner", "Everyone"]);
+    assert_eq!(
+        labels(&charts[0]),
+        ["daniele", "partner", "Everyone", "Average 3.2"]
+    );
     assert_eq!(
         Page::parse(&html).texts("select[name=by] option"),
         ["Everyone", "daniele", "lawyer", "partner"]
@@ -561,7 +597,15 @@ async fn guests_get_no_person_filter_and_cannot_pick_someone_else() {
     let (app, _, guest) = household().await;
     let html = text(app.send(get_with("/graphs?by=1", &guest)).await).await;
     assert!(!Page::parse(&html).exists("select[name=by]"), "{html}");
-    assert_eq!(labels(&charts(&html)[0]), ["guest", "PM2.5 (µg/m³)"]);
+    assert_eq!(
+        labels(&charts(&html)[0]),
+        [
+            "guest",
+            "PM2.5 (µg/m³)",
+            "Average 5.0",
+            "Average PM2.5 12.0"
+        ]
+    );
     assert!(!html.contains("daniele"), "{html}");
 }
 
@@ -653,4 +697,54 @@ async fn a_period_outside_the_measurements_says_so() {
         );
         assert!(charts(&html).is_empty(), "{path}");
     }
+}
+
+/// Each dataset of `chart` in the `average` style: (label, group, token).
+fn averages(chart: &Value) -> Vec<(&str, &str, &str)> {
+    chart["data"]["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["borderDash"] == serde_json::json!([2, 3]))
+        .map(|d| {
+            (
+                d["label"].as_str().unwrap(),
+                d["group"].as_str().unwrap_or(""),
+                d["token"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_charts_show_their_averages() {
+    let (app, resident, _) = household().await;
+    let html = text(app.send(get_with("/graphs", &resident)).await).await;
+    let charts = charts(&html);
+    assert_eq!(
+        averages(&charts[0]),
+        [
+            ("Average 5.0", "average", "muted"),
+            ("Average PM2.5 23.8", "pm25", "amber")
+        ]
+    );
+    let smell = &charts[0]["data"]["datasets"][5];
+    assert_eq!(smell["yAxisID"], "level");
+    assert_eq!(smell["data"].as_array().unwrap().len(), 2, "start and end");
+    assert_eq!(smell["data"][0]["y"], 5.0);
+    assert_eq!(charts[0]["data"]["datasets"][6]["yAxisID"], "pm25");
+    assert_eq!(averages(&charts[1]), [("Average 0.2", "", "muted")]);
+    let events = &charts[1]["data"]["datasets"][1];
+    assert_eq!(events["type"], "line");
+    assert_eq!(events["data"].as_array().unwrap().len(), 11);
+    assert_eq!(events["pointRadius"], 0);
+    assert_eq!(charts[1]["options"]["plugins"]["legend"]["display"], true);
+}
+
+#[tokio::test]
+async fn the_average_of_a_single_day_is_a_visible_point() {
+    let (app, resident, _) = household().await;
+    let path = "/graphs?from=2026-01-10&to=2026-01-10";
+    let html = text(app.send(get_with(path, &resident)).await).await;
+    assert_eq!(charts(&html)[1]["data"]["datasets"][1]["pointRadius"], 3);
 }

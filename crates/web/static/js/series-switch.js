@@ -1,5 +1,5 @@
 // The switches above the intensity chart: Both, Intensity or PM2.5, and By person or Everyone.
-// Each dataset names its group ("person", "everyone", "pm25"); a switch shows the groups it
+// Each dataset names its group ("person", "everyone", "average", "pm25"); a switch shows the groups it
 // asks for and sets the chart's heading, read from the data-both, data-intensity and
 // data-pm25 attributes of the heading. Without JavaScript the switches stay hidden.
 const visible = {
@@ -18,7 +18,8 @@ function apply(card) {
   const shown = visible[series?.value ?? "both"];
   for (const dataset of chart.data.datasets) {
     const group = dataset.group === "pm25" ? "pm25" : "lines";
-    const line = dataset.group === "pm25" || dataset.group === lines;
+    // The intensity average belongs to the intensity series, in either line mode.
+    const line = ["pm25", "average"].includes(dataset.group) || dataset.group === lines;
     dataset.hidden = !(shown.includes(group) && line);
   }
   const heading = card.querySelector("[data-series-title]");

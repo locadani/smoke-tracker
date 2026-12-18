@@ -15,7 +15,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use smoke_domain::graphs::{
-    Granularity, area_levels, events_per_bucket, intensity_lines, room_hours,
+    Granularity, area_levels, event_rate, events_per_bucket, intensity_lines, room_hours,
 };
 use smoke_domain::permissions::{Action, can, can_see};
 use smoke_domain::records::{reading_views, report_views};
@@ -23,7 +23,8 @@ use smoke_domain::repos::Store;
 use smoke_domain::types::UserId;
 
 use self::charts::{
-    HeatRow, area_chart, bucket_labels, count_chart, heat_rows, intensity_chart, symptom_chart,
+    HeatRow, add_average, area_chart, bucket_labels, count_chart, heat_rows, intensity_chart,
+    symptom_chart,
 };
 use self::filters::FiltersView;
 use crate::auth::CurrentUser;
@@ -107,6 +108,13 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
     let lines = intensity_lines(&reports);
     let everyone = !own_only && filter.person.is_none();
     let intensity = intensity_chart(tr, &lines, &names, &readings, everyone, period, schedule);
+    let mut events = count_chart(tr.t("graphs-events-label"), labels.clone(), events, false);
+    add_average(
+        tr,
+        &mut events,
+        event_rate(&reports, period, schedule),
+        "muted",
+    );
     page(
         StatusCode::OK,
         &GraphsPage {
@@ -121,8 +129,7 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
                 Granularity::Day => "graphs-events-day",
                 Granularity::Week => "graphs-events-week",
             },
-            events: count_chart(tr.t("graphs-events-label"), labels.clone(), events, false)
-                .to_string(),
+            events: events.to_string(),
             hours: 0..24,
             heatmap: heat_rows(tr, room_hours(&reports, schedule), &rooms),
             symptoms: symptom_chart(tr, &reports, &symptoms).map(|chart| chart.to_string()),

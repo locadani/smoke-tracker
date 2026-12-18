@@ -291,6 +291,17 @@ pub fn events_per_bucket(
     period: Period,
     schedule: &DailySchedule,
 ) -> Vec<(NaiveDate, usize)> {
+    let mut counts = zeroed(period, 0);
+    for day in event_days(reports, schedule) {
+        if let Some(count) = counts.get_mut(&period.bucket_of(day)) {
+            *count += 1;
+        }
+    }
+    counts.into_iter().collect()
+}
+
+/// The local day of each event's earliest report among `reports`.
+fn event_days(reports: &[ReportView], schedule: &DailySchedule) -> impl Iterator<Item = NaiveDate> {
     let mut first_seen: BTreeMap<EventId, DateTime<Utc>> = BTreeMap::new();
     for report in reports {
         if let Some(event) = report.event_id {
@@ -300,13 +311,31 @@ pub fn events_per_bucket(
                 .or_insert(report.observed_at);
         }
     }
-    let mut counts = zeroed(period, 0);
-    for at in first_seen.into_values() {
-        if let Some(count) = counts.get_mut(&period.bucket_of(schedule.local_date(at))) {
-            *count += 1;
-        }
-    }
-    counts.into_iter().collect()
+    first_seen.into_values().map(|at| schedule.local_date(at))
+}
+
+/// The mean of `values`, or `None` when there are none.
+pub fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let (count, total) = values
+        .into_iter()
+        .fold((0u32, 0.0), |(count, total), value| {
+            (count + 1, total + value)
+        });
+    (count > 0).then(|| total / f64::from(count))
+}
+
+/// The events of `period` per day, or per week when it is counted per week. Taken over the days
+/// of the period, so that a week only partly inside it does not pull the figure down.
+pub fn event_rate(reports: &[ReportView], period: Period, schedule: &DailySchedule) -> f64 {
+    let events = event_days(reports, schedule)
+        .filter(|&day| period.first <= day && day <= period.last)
+        .count();
+    let per = match period.granularity() {
+        Granularity::Day => 1.0,
+        Granularity::Week => 7.0,
+    };
+    // Multiplied first, which keeps round figures exact.
+    events as f64 * per / period.days() as f64
 }
 
 /// The levels one room was given at one hour of the day.
@@ -562,6 +591,25 @@ mod tests {
         assert!(full.days() > Period::MAX_DAYS);
         assert_eq!(full.granularity(), Granularity::Week);
         assert_eq!(Period::full(date("2026-10-15"), date("2026-10-14")), None);
+    }
+
+    #[test]
+    fn the_mean_of_nothing_is_nothing() {
+        assert_eq!(mean([]), None);
+        assert_eq!(mean([2.0, 4.0]), Some(3.0));
+    }
+
+    #[test]
+    fn the_event_rate_is_per_day_or_per_week_like_the_buckets() {
+        let reports = [
+            report(1, 1, "2026-01-10T20:00:00Z", &[(1, 4)], &[]),
+            report(2, 1, "2026-01-11T20:00:00Z", &[(1, 4)], &[]),
+        ];
+        let january = Period::month(date("2026-01-01"));
+        assert_eq!(event_rate(&reports, january, &rome()), 2.0 / 31.0);
+        let ten_weeks = Period::new(date("2026-01-01"), date("2026-03-11")).unwrap();
+        assert_eq!(ten_weeks.days(), 70);
+        assert_eq!(event_rate(&reports, ten_weeks, &rome()), 0.2);
     }
 
     #[test]
