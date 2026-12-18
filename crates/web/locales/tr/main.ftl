@@ -318,6 +318,7 @@ graphs-range-month = Bu ay
 graphs-range-7d = Son 7 gün
 graphs-range-30d = Son 30 gün
 graphs-range-year = Bu yıl
+graphs-range-full = Tümü
 graphs-from = Başlangıç
 graphs-to = Bitiş
 graphs-where = Nerede

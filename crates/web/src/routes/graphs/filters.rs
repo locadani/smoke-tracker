@@ -13,11 +13,12 @@ use crate::routes::people::role_key;
 use crate::{labels, time};
 
 /// The quick picks of the period: (address value, translation key).
-const RANGES: [(&str, &str); 4] = [
+const RANGES: [(&str, &str); 5] = [
     ("month", "graphs-range-month"),
     ("7d", "graphs-range-7d"),
     ("30d", "graphs-range-30d"),
     ("year", "graphs-range-year"),
+    ("full", "graphs-range-full"),
 ];
 
 /// The areas: (address value, area, translation key); "all" is no area.
@@ -35,12 +36,14 @@ fn key_of(table: &[(&str, &'static str)], value: &str) -> &'static str {
         .map_or("", |&(_, key)| key)
 }
 
-fn range_period(value: &str, today: NaiveDate) -> Option<Period> {
+/// `first` is the day of the first measurement; with none, "full" is today alone.
+fn range_period(value: &str, today: NaiveDate, first: Option<NaiveDate>) -> Option<Period> {
     match value {
         "month" => Some(Period::month(today)),
         "7d" => Some(Period::last_days(today, 7)),
         "30d" => Some(Period::last_days(today, 30)),
         "year" => Some(Period::year(today)),
+        "full" => Period::full(first.map_or(today, |first| first.min(today)), today),
         _ => None,
     }
 }
@@ -76,7 +79,12 @@ pub(crate) struct Selection {
 /// default: this month, all rooms, everyone, any time, any level. Typed dates win over a quick
 /// pick when both are valid and form a period. A person is kept only when `people` may be
 /// chosen from (never for guests) and is one of them.
-pub(crate) fn read(query: &Pairs, today: NaiveDate, people: &[User]) -> Selection {
+pub(crate) fn read(
+    query: &Pairs,
+    today: NaiveDate,
+    first: Option<NaiveDate>,
+    people: &[User],
+) -> Selection {
     let date = |name| {
         query
             .get(name)
@@ -95,7 +103,7 @@ pub(crate) fn read(query: &Pairs, today: NaiveDate, people: &[User]) -> Selectio
         None => RANGES
             .iter()
             .find(|(value, _)| query.get("range") == Some(*value))
-            .and_then(|&(value, _)| range_period(value, today).map(|p| (Some(value), p)))
+            .and_then(|&(value, _)| range_period(value, today, first).map(|p| (Some(value), p)))
             .unwrap_or((Some("month"), Period::month(today))),
     };
     let area = AREAS
@@ -324,6 +332,7 @@ mod tests {
         read(
             &Pairs::of(pairs),
             date("2026-10-14"),
+            None,
             &[user(1, "daniele"), user(2, "partner")],
         )
     }
@@ -417,6 +426,7 @@ mod tests {
                 ("area", "inside"),
             ]),
             date("2026-10-14"),
+            None,
             &people,
         );
         let view = view(tr, &selection, &[], Some(&people));
@@ -432,6 +442,7 @@ mod tests {
                 ("clean", "hide"),
             ]),
             date("2026-10-14"),
+            None,
             &people,
         );
         let view = super::view(tr, &typed, &[], None);

@@ -65,13 +65,24 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
     let own_only = !can(&actor, Action::ViewAll, now);
     let users = state.store.users().await?;
     let people = (!own_only).then_some(users.as_slice());
-    let selection = filters::read(&query, schedule.local_date(now), people.unwrap_or_default());
-    let (period, filter) = (selection.period, &selection.filter);
+    let today = schedule.local_date(now);
+    let first = state
+        .store
+        .first_observed_at(own_only.then_some(user.id))
+        .await?
+        .map(|at| schedule.local_date(at));
+    let selection = filters::read(&query, today, first, people.unwrap_or_default());
+    // Nothing is drawn outside the days from the first measurement to today.
+    let limited = first.and_then(|first| selection.period.within(first, today));
+    let (period, filter) = (limited.unwrap_or(selection.period), &selection.filter);
     let span = period.span(schedule);
     let rooms = state.store.rooms().await?;
     let symptoms = state.store.symptoms().await?;
 
-    let entries = state.store.entries_between(span.0, span.1).await?;
+    let entries = match limited {
+        Some(_) => state.store.entries_between(span.0, span.1).await?,
+        None => Vec::new(),
+    };
     let visible = report_views(&entries)
         .into_iter()
         .filter(|r| can_see(&actor, r.user_id, now))

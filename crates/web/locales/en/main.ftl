@@ -318,6 +318,7 @@ graphs-range-month = This month
 graphs-range-7d = Last 7 days
 graphs-range-30d = Last 30 days
 graphs-range-year = This year
+graphs-range-full = Full
 graphs-from = From
 graphs-to = To
 graphs-where = Where

@@ -318,6 +318,7 @@ graphs-range-month = Questo mese
 graphs-range-7d = Ultimi 7 giorni
 graphs-range-30d = Ultimi 30 giorni
 graphs-range-year = Quest'anno
+graphs-range-full = Tutto
 graphs-from = Dal
 graphs-to = Al
 graphs-where = Dove

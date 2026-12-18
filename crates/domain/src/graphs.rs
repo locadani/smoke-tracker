@@ -64,6 +64,20 @@ impl Period {
         }
     }
 
+    /// Every day from the first measurement to today, however long: the Full quick pick, which
+    /// [`Self::MAX_DAYS`] does not bound. `None` when `first` comes after `today`.
+    pub fn full(first: NaiveDate, today: NaiveDate) -> Option<Self> {
+        (first <= today).then_some(Self { first, last: today })
+    }
+
+    /// The part of this period from the first measurement to today, or `None` when they do not
+    /// overlap.
+    pub fn within(self, first: NaiveDate, today: NaiveDate) -> Option<Self> {
+        let first = self.first.max(first);
+        let last = self.last.min(today);
+        (first <= last).then_some(Self { first, last })
+    }
+
     pub fn first_day(&self) -> NaiveDate {
         self.first
     }
@@ -524,6 +538,30 @@ mod tests {
             None,
             "732 days"
         );
+    }
+
+    #[test]
+    fn a_period_is_limited_to_the_first_measurement_and_today() {
+        let year = Period::year(date("2026-06-01"));
+        let limited = year.within(date("2026-03-10"), date("2026-10-14")).unwrap();
+        assert_eq!(
+            (limited.first_day(), limited.last_day()),
+            (date("2026-03-10"), date("2026-10-14"))
+        );
+        assert_eq!(year.within(date("2027-01-01"), date("2027-02-01")), None);
+        let november = Period::month(date("2026-11-01"));
+        assert_eq!(
+            november.within(date("2026-01-01"), date("2026-10-14")),
+            None
+        );
+    }
+
+    #[test]
+    fn full_has_no_two_year_limit() {
+        let full = Period::full(date("2020-01-01"), date("2026-10-14")).unwrap();
+        assert!(full.days() > Period::MAX_DAYS);
+        assert_eq!(full.granularity(), Granularity::Week);
+        assert_eq!(Period::full(date("2026-10-15"), date("2026-10-14")), None);
     }
 
     #[test]
