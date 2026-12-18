@@ -47,7 +47,7 @@ It works with all of them, and the filter summary names it.
 The Both / Intensity / PM2.5 and By person / Everyone switches keep working. The room × hour
 table and the symptoms chart do not change.
 
-**Average lines** (dashed, value in the legend, following the filters):
+**Average lines** (dashed, thin and faint, behind the data; value in the legend, following the filters):
 
 | Chart | Line |
 |---|---|

@@ -78,8 +78,9 @@ fn average_line(label: String, points: Vec<Value>, token: &str) -> Value {
         "data": points,
         "borderDash": [2, 3],
         "pointRadius": radius,
-        // Chart.js draws the lowest order last, so the line lies over the bars.
-        "order": -1,
+        // Chart.js draws the highest order first, so the line lies behind the data.
+        "order": 1,
+        "borderWidth": 1,
         "average": true,
         "token": token,
     })

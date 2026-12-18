@@ -738,8 +738,9 @@ async fn the_charts_show_their_averages() {
     assert_eq!(events["type"], "line");
     assert_eq!(events["data"].as_array().unwrap().len(), 11);
     assert_eq!(events["pointRadius"], 0);
-    assert_eq!(events["order"], -1, "drawn over the bars");
-    assert_eq!(events["average"], true, "graphs.js outlines it");
+    assert_eq!(events["order"], 1, "drawn behind the bars");
+    assert_eq!(events["borderWidth"], 1);
+    assert_eq!(events["average"], true, "graphs.js fades it");
     assert_eq!(charts[1]["options"]["plugins"]["legend"]["display"], true);
 }
 
