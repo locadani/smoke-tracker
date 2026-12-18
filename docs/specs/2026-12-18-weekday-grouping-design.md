@@ -63,6 +63,8 @@ table and the symptoms chart do not change.
 - Full is not held to the two-year limit (decision #137), so that it really shows everything.
   Typed dates keep the limit.
 - A day means what it means on the current charts.
+- Measurements dated before 2000, the floor for typed dates, are taken as mistyped and do not
+  set where the periods start.
 
 ## Left to the builder
 
