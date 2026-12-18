@@ -9,8 +9,6 @@ import "./person-filter.js";
 Chart.defaults.animation = false;
 Chart.defaults.maintainAspectRatio = false;
 Chart.defaults.plugins.legend.labels.filter = (item) => !item.hidden;
-// The legend follows the datasets, not their drawing order: the averages stay last.
-Chart.defaults.plugins.legend.labels.sort = (a, b) => a.datasetIndex - b.datasetIndex;
 
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
@@ -23,10 +21,8 @@ function paint(config) {
   Chart.defaults.borderColor = token("line");
   for (const dataset of config.data.datasets) {
     if (dataset.token) {
-      // An average line stays in the background: its token's #rrggbb at half opacity.
-      const color = token(dataset.token) + (dataset.average ? "80" : "");
-      dataset.borderColor = color;
-      dataset.backgroundColor = color;
+      dataset.borderColor = token(dataset.token);
+      dataset.backgroundColor = token(dataset.token);
     }
   }
 }

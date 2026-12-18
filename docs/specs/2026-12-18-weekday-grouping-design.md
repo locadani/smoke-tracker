@@ -1,17 +1,15 @@
-# Graphs: group by weekday, and averages
+# Graphs: group by weekday
 
 ## Intent
 
-Add a second way to read the Graphs page: by day of the week. Also show the period's average on
-the charts over time. Everything on the page today stays.
+Add a second way to read the Graphs page: by day of the week. Everything on the page today stays.
 
 ## Goals and non-goals
 
 - Goal: a **Group by: Date / Weekday** choice with the filters. Date is the default.
-- Goal: a dashed average line for the whole period.
 - Goal: every period runs only from the first measurement to today.
 - Goal: a **Full** quick pick that covers every measurement.
-- Non-goals: trend or rolling averages, new charts, a migration.
+- Non-goals: average lines on the charts (tried and removed on 2026-12-18), new charts, a migration.
 - Anti-goals: changing what the date view counts; weekday totals that favour a weekday only
   because the period holds more of them.
 
@@ -47,18 +45,8 @@ It works with all of them, and the filter summary names it.
 The Both / Intensity / PM2.5 and By person / Everyone switches keep working. The room × hour
 table and the symptoms chart do not change.
 
-**Average lines** (dashed, thin and faint, behind the data; value in the legend, following the filters):
-
-| Chart | Line |
-|---|---|
-| Events | average per day, or per week when the chart counts weeks, over the limited period |
-| Intensity and PM2.5 | average of all reports shown, and of all readings shown (right axis) |
-| Inside vs common | one line per area: average of the plotted bars that have a value |
-
 ## Calls made here, not yet discussed
 
-- The average lines appear in the weekday view too.
-- Intensity gets one overall average, not one per person.
 - Days with nothing logged after the first measurement count as zero events.
 - Full is not held to the two-year limit (decision #137), so that it really shows everything.
   Typed dates keep the limit.
@@ -68,5 +56,5 @@ table and the symptoms chart do not change.
 
 ## Left to the builder
 
-Code layout, how the lines are drawn in Chart.js, and translation wording (Italian and Turkish
+Code layout, translation wording (Italian and Turkish
 are drafts for native review).

@@ -17,8 +17,8 @@ use axum::response::Response;
 use chrono::NaiveDate;
 use serde_json::json;
 use smoke_domain::graphs::{
-    AreaLevels, Granularity, area_levels, daily_area_levels, event_rate, events_by_weekday,
-    events_per_bucket, events_per_day, intensity_lines, mean, room_hours, weekday_means,
+    AreaLevels, Granularity, area_levels, daily_area_levels, events_by_weekday, events_per_bucket,
+    intensity_lines, room_hours, weekday_means,
 };
 use smoke_domain::permissions::{Action, can, can_see};
 use smoke_domain::records::{reading_views, report_views};
@@ -26,8 +26,8 @@ use smoke_domain::repos::Store;
 use smoke_domain::types::UserId;
 
 use self::charts::{
-    HeatRow, add_average, area_chart, bucket_labels, count_chart, heat_rows, intensity_chart,
-    symptom_chart, weekday_counts, weekday_intensity_chart, weekday_labels, weekday_values,
+    HeatRow, area_chart, bucket_labels, count_chart, heat_rows, intensity_chart, symptom_chart,
+    weekday_counts, weekday_intensity_chart, weekday_labels, weekday_values,
 };
 use self::filters::{FiltersView, GroupBy};
 use crate::auth::CurrentUser;
@@ -121,28 +121,18 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
                 .into_iter()
                 .map(|(_, count)| count)
                 .collect();
-            let mut events =
-                count_chart(tr.t("graphs-events-label"), labels.clone(), counts, false);
-            add_average(
-                tr,
-                &mut events,
-                event_rate(&reports, period, schedule),
-                "muted",
-            );
+            let events = count_chart(tr.t("graphs-events-label"), labels.clone(), counts, false);
             let levels = area_levels(&reports, &rooms, period, schedule);
             let series = |pick: fn(&AreaLevels) -> Option<u8>| {
                 levels.iter().map(|(_, l)| pick(l)).collect::<Vec<_>>()
             };
             let inside = series(|l| l.inside.map(|v| v.get()));
             let common = series(|l| l.common.map(|v| v.get()));
-            let average =
-                |values: &[Option<u8>]| mean(values.iter().flatten().copied().map(f64::from));
             let areas = area_chart(
                 tr,
                 labels,
                 inside.iter().map(|v| json!(v)).collect(),
                 common.iter().map(|v| json!(v)).collect(),
-                [average(&inside), average(&common)],
             );
             let intensity =
                 intensity_chart(tr, &lines, &names, &readings, everyone, period, schedule);
@@ -160,12 +150,6 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
             if let Some(axis) = events["options"]["scales"]["y"].as_object_mut() {
                 axis.remove("ticks");
             }
-            add_average(
-                tr,
-                &mut events,
-                events_per_day(&reports, period, schedule),
-                "muted",
-            );
             let days = daily_area_levels(&reports, &rooms, schedule);
             let series = |pick: fn(&AreaLevels) -> Option<u8>| {
                 days.iter()
@@ -176,13 +160,11 @@ pub(crate) async fn show<S: Store + Clone + 'static>(
             let common = series(|l| l.common.map(|v| v.get()));
             let inside = weekday_means(inside);
             let common = weekday_means(common);
-            let averages = [inside, common].map(|bars| mean(bars.into_iter().flatten()));
             let areas = area_chart(
                 tr,
                 weekday_labels(tr),
                 weekday_values(inside),
                 weekday_values(common),
-                averages,
             );
             let intensity =
                 weekday_intensity_chart(tr, &lines, &names, &readings, everyone, schedule);

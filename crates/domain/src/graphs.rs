@@ -315,36 +315,13 @@ fn event_days(reports: &[ReportView], schedule: &DailySchedule) -> impl Iterator
 }
 
 /// The mean of `values`, or `None` when there are none.
-pub fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
     let (count, total) = values
         .into_iter()
         .fold((0u32, 0.0), |(count, total), value| {
             (count + 1, total + value)
         });
     (count > 0).then(|| total / f64::from(count))
-}
-
-/// The events of `period` per day. Taken over the days of the period, so that a week only
-/// partly inside it does not pull a weekly figure down.
-pub fn events_per_day(reports: &[ReportView], period: Period, schedule: &DailySchedule) -> f64 {
-    events_over(reports, period, schedule, 1.0)
-}
-
-/// The events of `period` per day, or per week when it is counted per week.
-pub fn event_rate(reports: &[ReportView], period: Period, schedule: &DailySchedule) -> f64 {
-    let per = match period.granularity() {
-        Granularity::Day => 1.0,
-        Granularity::Week => 7.0,
-    };
-    events_over(reports, period, schedule, per)
-}
-
-fn events_over(reports: &[ReportView], period: Period, schedule: &DailySchedule, days: f64) -> f64 {
-    let events = event_days(reports, schedule)
-        .filter(|&day| period.first <= day && day <= period.last)
-        .count();
-    // Multiplied first, which keeps round figures exact.
-    events as f64 * days / period.days() as f64
 }
 
 /// The mean of the values on each weekday, Monday first; `None` for a weekday with none.
@@ -658,19 +635,6 @@ mod tests {
     fn the_mean_of_nothing_is_nothing() {
         assert_eq!(mean([]), None);
         assert_eq!(mean([2.0, 4.0]), Some(3.0));
-    }
-
-    #[test]
-    fn the_event_rate_is_per_day_or_per_week_like_the_buckets() {
-        let reports = [
-            report(1, 1, "2026-01-10T20:00:00Z", &[(1, 4)], &[]),
-            report(2, 1, "2026-01-11T20:00:00Z", &[(1, 4)], &[]),
-        ];
-        let january = Period::month(date("2026-01-01"));
-        assert_eq!(event_rate(&reports, january, &rome()), 2.0 / 31.0);
-        let ten_weeks = Period::new(date("2026-01-01"), date("2026-03-11")).unwrap();
-        assert_eq!(ten_weeks.days(), 70);
-        assert_eq!(event_rate(&reports, ten_weeks, &rome()), 0.2);
     }
 
     #[test]
