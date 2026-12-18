@@ -558,6 +558,31 @@ impl EntryRepo for SqliteStore {
             }),
         )
     }
+
+    async fn first_observed_at(&self, user: Option<UserId>) -> StoreResult<Option<DateTime<Utc>>> {
+        let mut conn = self.read().await?;
+        let first = match user {
+            Some(user) => {
+                sqlx::query_scalar!(
+                    "SELECT observed_at FROM log_entries \
+                     WHERE deleted_at IS NULL AND user_id = $1 ORDER BY observed_at LIMIT 1",
+                    user.0,
+                )
+                .fetch_optional(&mut *conn)
+                .await
+            }
+            None => {
+                sqlx::query_scalar!(
+                    "SELECT observed_at FROM log_entries \
+                     WHERE deleted_at IS NULL ORDER BY observed_at LIMIT 1",
+                )
+                .fetch_optional(&mut *conn)
+                .await
+            }
+        }
+        .db()?;
+        first.map(instant).transpose()
+    }
 }
 
 impl EntryWrites for SqliteTx {

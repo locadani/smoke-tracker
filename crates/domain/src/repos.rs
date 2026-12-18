@@ -156,6 +156,12 @@ pub trait EntryRepo: Send + Sync {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> impl Future<Output = StoreResult<Vec<LogEntry>>> + Send;
+    /// The earliest observed time among the entries that are not deleted, of `user` or of
+    /// everyone for `None`.
+    fn first_observed_at(
+        &self,
+        user: Option<UserId>,
+    ) -> impl Future<Output = StoreResult<Option<DateTime<Utc>>>> + Send;
 }
 
 pub trait JobRepo: Send + Sync {

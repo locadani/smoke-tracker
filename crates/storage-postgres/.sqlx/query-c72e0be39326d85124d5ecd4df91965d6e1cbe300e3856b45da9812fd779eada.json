@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT observed_at FROM log_entries WHERE deleted_at IS NULL ORDER BY observed_at LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "observed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "log_entries",
+            "name": "observed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c72e0be39326d85124d5ecd4df91965d6e1cbe300e3856b45da9812fd779eada"
+}

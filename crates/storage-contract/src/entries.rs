@@ -7,7 +7,7 @@ use smoke_domain::audit::{AuditAction, AuditEntity};
 use smoke_domain::clock::Clock;
 use smoke_domain::records::{Audited, Closure, NewEntry, NewEvent, NewReading, Note};
 use smoke_domain::repos::{Commit, Conflict, EntryWrites, EventWrites, Store, StoreError};
-use smoke_domain::types::{CloseReason, EventId, Pm25, RoomId, SymptomId};
+use smoke_domain::types::{CloseReason, EventId, Pm25, RoomId, SymptomId, UserId};
 use smoke_domain::verify::verify_store;
 
 use crate::Fixture;
@@ -610,6 +610,25 @@ pub async fn entries_between_returns_live_entries_with_their_children<S: Store>(
             .unwrap()
             .is_empty()
     );
+}
+
+pub async fn the_first_measurement_is_the_earliest_live_entry<S: Store>(fx: &Fixture<S>) {
+    assert_eq!(fx.store.first_observed_at(None).await.unwrap(), None);
+    // The scene's seed entry is at `start() - 60 min`.
+    let scene = scene(fx).await;
+    let room = scene.rooms[0].id;
+    let at = |minutes: i64| start() - TimeDelta::minutes(minutes);
+    add_report(fx, &scene, at(80), report_values(2, &[room], &[])).await;
+    add_entry(fx, &scene, at(90), None, None, Some(pm25(10.0))).await;
+    let deleted = add_report(fx, &scene, at(100), report_values(3, &[room], &[])).await;
+    let mut tx = fx.store.begin(None).await.unwrap();
+    tx.delete_entry(deleted.id).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let first = |user| fx.store.first_observed_at(user);
+    assert_eq!(first(None).await.unwrap(), Some(at(90)));
+    assert_eq!(first(Some(scene.user.id)).await.unwrap(), Some(at(90)));
+    assert_eq!(first(Some(UserId(999_999))).await.unwrap(), None);
 }
 
 pub async fn a_reading_can_stand_alone_or_join_an_event<S: Store>(fx: &Fixture<S>) {
