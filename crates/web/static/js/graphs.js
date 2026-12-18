@@ -12,6 +12,27 @@ Chart.defaults.plugins.legend.labels.filter = (item) => !item.hidden;
 // The legend follows the datasets, not their drawing order: the averages stay last.
 Chart.defaults.plugins.legend.labels.sort = (a, b) => a.datasetIndex - b.datasetIndex;
 
+// An average line may cross a bar of its own colour: a rim in the card's colour under it
+// keeps it readable.
+Chart.register({
+  id: "average-rim",
+  beforeDatasetDraw(chart, { index, meta }) {
+    if (!chart.data.datasets[index].average || meta.data.length < 2) {
+      return;
+    }
+    const { ctx } = chart;
+    ctx.save();
+    ctx.beginPath();
+    for (const { x, y } of meta.data) {
+      ctx.lineTo(x, y);
+    }
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = token("card");
+    ctx.stroke();
+    ctx.restore();
+  },
+});
+
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
 function token(name) {

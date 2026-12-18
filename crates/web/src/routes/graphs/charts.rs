@@ -80,6 +80,7 @@ fn average_line(label: String, points: Vec<Value>, token: &str) -> Value {
         "pointRadius": radius,
         // Chart.js draws the lowest order last, so the line lies over the bars.
         "order": -1,
+        "average": true,
         "token": token,
     })
 }
