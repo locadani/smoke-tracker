@@ -9,6 +9,8 @@ import "./person-filter.js";
 Chart.defaults.animation = false;
 Chart.defaults.maintainAspectRatio = false;
 Chart.defaults.plugins.legend.labels.filter = (item) => !item.hidden;
+// The legend follows the datasets, not their drawing order: the averages stay last.
+Chart.defaults.plugins.legend.labels.sort = (a, b) => a.datasetIndex - b.datasetIndex;
 
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
