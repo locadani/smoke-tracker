@@ -2,6 +2,10 @@ version: 2
 
 # One weekly pull request for every ecosystem. The main ruleset requires branches to be up to
 # date, so each separate pull request costs another update and another full round of checks.
+#
+# An "ecosystem" is one kind of dependency (cargo, npm, ...). Each entry below joins the shared
+# group with `multi-ecosystem-group`, so their updates arrive together instead of one pull
+# request per ecosystem. `patterns: ["*"]` includes all of that ecosystem's dependencies.
 multi-ecosystem-groups:
   all-dependencies:
     schedule:
